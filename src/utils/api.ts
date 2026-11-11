@@ -66,6 +66,11 @@ export async function gmRequest<T = object>(
   });
 }
 
+// Replaces the value of the key parameter in a URL, so a logged URL never
+// carries the player's API key.
+export const redact_key = (url: string): string =>
+  url.replace(/([?&]key=)[^&#]*/g, "$1***");
+
 export const make_stats_url = (key: TornApiKey, player_ids: PlayerId[]) => {
   const query = new URLSearchParams([
     ["key", key],
@@ -277,7 +282,7 @@ export const query_stats = async (
   player_ids: PlayerId[],
   requester: typeof gmRequest = gmRequest,
 ): Promise<FFApiQueryResponse> => {
-  logger.debug("Calling query_stats with arguments", { key, player_ids });
+  logger.debug("Calling query_stats with arguments", { player_ids });
   const url = make_stats_url(key, player_ids);
 
   const resp = await requester({
@@ -295,7 +300,7 @@ export const query_stats = async (
     ff_response = JSON.parse(resp.responseText);
   } catch {
     logger.warn(
-      `query_stats: unparseable response. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${url}`,
+      `query_stats: unparseable response. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`,
     );
     throw new FFApiError(
       `API request failed. Couldn't parse response. HTTP status code: ${resp.status}`,
@@ -305,7 +310,7 @@ export const query_stats = async (
   if (ff_response == null) {
     // Shouldn't happen
     logger.warn(
-      `query_stats: null response after parse. status=${resp.status}, url=${url}`,
+      `query_stats: null response after parse. status=${resp.status}, url=${redact_key(url)}`,
     );
     throw new FFApiError(
       `API request failed. Response not set. HTTP status code: ${resp.status}`,
@@ -322,7 +327,7 @@ export const query_stats = async (
 
   if (resp.status !== 200) {
     logger.warn(
-      `query_stats: unexpected HTTP status. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${url}`,
+      `query_stats: unexpected HTTP status. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`,
     );
     throw new FFApiError(
       `API request failed. HTTP status code: ${resp.status}`,
@@ -332,7 +337,7 @@ export const query_stats = async (
 
   if (!Array.isArray(ff_response)) {
     logger.warn(
-      `query_stats: response is not a list. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${url}`,
+      `query_stats: response is not a list. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`,
     );
     throw new FFApiError(
       `API request failed. Response is not a list. HTTP status code: ${resp.status}`,
@@ -435,7 +440,7 @@ export const check_key = async (
     ff_response = JSON.parse(resp.responseText);
   } catch {
     logger.warn(
-      `check_key: unparseable response. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${url}`,
+      `check_key: unparseable response. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`,
     );
     throw new FFApiError(
       `API request failed. Couldn't parse response. HTTP status code: ${resp.status}`,
@@ -445,7 +450,7 @@ export const check_key = async (
   if (ff_response == null) {
     // Shouldn't happen
     logger.warn(
-      `check_key: null response after parse. status=${resp.status}, url=${url}`,
+      `check_key: null response after parse. status=${resp.status}, url=${redact_key(url)}`,
     );
     throw new FFApiError(
       `API request failed. Response not set. HTTP status code: ${resp.status}`,
@@ -462,7 +467,7 @@ export const check_key = async (
 
   if (resp.status !== 200) {
     logger.warn(
-      `check_key: unexpected HTTP status. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${url}`,
+      `check_key: unexpected HTTP status. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`,
     );
     throw new FFApiError(
       `API request failed. HTTP status code: ${resp.status}`,
@@ -502,7 +507,7 @@ export const query_flights = async (
   target: PlayerId,
   requester: typeof gmRequest = gmRequest,
 ): Promise<FFApiFlightsResponse> => {
-  logger.debug("Calling query_flights with arguments", { key, target });
+  logger.debug("Calling query_flights with arguments", { target });
   const url = make_flights_url(key, target);
 
   const resp = await requester({
@@ -520,7 +525,7 @@ export const query_flights = async (
     ff_response = JSON.parse(resp.responseText);
   } catch {
     logger.warn(
-      `query_flights: unparseable response. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${url}`,
+      `query_flights: unparseable response. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`,
     );
     throw new FFApiError(
       `API request failed. Couldn't parse response. HTTP status code: ${resp.status}`,
@@ -529,7 +534,7 @@ export const query_flights = async (
   }
   if (ff_response == null) {
     logger.warn(
-      `query_flights: null response after parse. status=${resp.status}, url=${url}`,
+      `query_flights: null response after parse. status=${resp.status}, url=${redact_key(url)}`,
     );
     throw new FFApiError(
       `API request failed. Response not set. HTTP status code: ${resp.status}`,
@@ -546,7 +551,7 @@ export const query_flights = async (
 
   if (resp.status !== 200) {
     logger.warn(
-      `query_flights: unexpected HTTP status. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${url}`,
+      `query_flights: unexpected HTTP status. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`,
     );
     throw new FFApiError(
       `API request failed. HTTP status code: ${resp.status}`,
@@ -601,7 +606,7 @@ export const query_targets = async (
   params: FFTargetsQueryParams,
   requester: typeof gmRequest = gmRequest,
 ): Promise<FFTargetsResponse> => {
-  logger.debug("Calling query_targets with arguments", { key, params });
+  logger.debug("Calling query_targets with arguments", { params });
   const query = new URLSearchParams([["key", key]]);
   if (params.minlevel !== undefined && params.minlevel !== null) {
     query.append("minlevel", params.minlevel.toString());

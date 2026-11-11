@@ -1,14 +1,27 @@
 // @vitest-environment jsdom
 
+import { TOAST_LEVEL, toast } from "@ui/toast";
 import {
   create_ff_element,
   extract_id_from_url,
   getLocalUserId,
   torn_page,
 } from "@utils/dom";
-import { ffconfig } from "@utils/ffconfig";
+import { CONFIG_DEFAULTS, ColorScheme, ffconfig } from "@utils/ffconfig";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import settings from "./index";
+
+vi.mock("@ui/toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@ui/toast")>()),
+  toast: vi.fn(),
+}));
+
+vi.mock("@utils/check_key", () => ({
+  check_key_status: {
+    is_premium: vi.fn().mockResolvedValue(false),
+    is_registered: vi.fn().mockResolvedValue(false),
+  },
+}));
 
 vi.mock("@utils/dom", async (importOriginal) => {
   const original = await importOriginal<typeof import("@utils/dom")>();
@@ -91,5 +104,101 @@ describe("FFScouter settings panel feature", () => {
 
     expect(create_ff_element).not.toHaveBeenCalled();
     expect(getLocalUserId).not.toHaveBeenCalled();
+  });
+});
+
+describe("Save and Reset in the settings panel", () => {
+  // The panel element. A plain element is enough: run() sets its fields and
+  // listens for its events.
+  let panel: HTMLElement & Record<string, unknown>;
+
+  // Waits until a toast shows, which is the last step of each handler.
+  const until_toast = async () => {
+    for (let i = 0; i < 100 && vi.mocked(toast).mock.calls.length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+
+  const count_updates = () => {
+    const counter = { count: 0 };
+    const listener = () => {
+      counter.count++;
+    };
+    window.addEventListener("ff-config-updated", listener);
+    return {
+      counter,
+      stop: () => window.removeEventListener("ff-config-updated", listener),
+    };
+  };
+
+  beforeEach(async () => {
+    document.body.innerHTML = '<div class="profile-wrapper"></div>';
+    vi.clearAllMocks();
+    vi.restoreAllMocks();
+    await ffconfig.reset();
+    vi.mocked(torn_page).mockImplementation((page) => page === "profiles");
+    panel = document.createElement("div") as unknown as typeof panel;
+    vi.mocked(create_ff_element).mockResolvedValue(panel as never);
+    await settings.run();
+    vi.mocked(toast).mockClear();
+  });
+
+  test("Save writes the panel fields in one update and fires one event", async () => {
+    const update = vi.spyOn(ffconfig, "update");
+    const updates = count_updates();
+    panel.dispatchEvent(
+      new CustomEvent("ff-save", {
+        detail: {
+          lowRange: 1.5,
+          colorScheme: ColorScheme.NEON,
+          chainMinLevel: null,
+          gaugeMarkerScale: 150,
+        },
+      }),
+    );
+    await until_toast();
+    updates.stop();
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0]?.[0]).toMatchObject({
+      low_ff_range: 1.5,
+      color_scheme: ColorScheme.NEON,
+      chain_min_level: null,
+      gauge_marker_scale: 150,
+    });
+    expect(updates.counter.count).toBe(1);
+    expect(ffconfig.low_ff_range).toBe(1.5);
+    expect(toast).toHaveBeenCalledWith("Settings saved successfully!");
+  });
+
+  test("a failed Save shows an error and no success", async () => {
+    vi.spyOn(ffconfig, "update").mockRejectedValue(new Error("idb down"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    panel.dispatchEvent(
+      new CustomEvent("ff-save", { detail: { lowRange: 1.5 } }),
+    );
+    await until_toast();
+
+    expect(toast).toHaveBeenCalledWith(
+      "Settings were not saved. Try again.",
+      TOAST_LEVEL.ERROR,
+    );
+    expect(toast).not.toHaveBeenCalledWith("Settings saved successfully!");
+  });
+
+  test("Reset returns the Settings to their defaults and shows them in the panel", async () => {
+    await ffconfig.update({ key: "kept-key", low_ff_range: 1.5 });
+    const reset = vi.spyOn(ffconfig, "reset");
+    const updates = count_updates();
+    panel.dispatchEvent(new CustomEvent("ff-reset"));
+    await until_toast();
+    updates.stop();
+
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(reset).toHaveBeenCalledWith();
+    expect(updates.counter.count).toBe(1);
+    expect(panel["lowRange"]).toBe(CONFIG_DEFAULTS.low_ff_range);
+    expect(panel["apiKey"]).toBe("kept-key");
+    expect(toast).toHaveBeenCalledWith("Settings reset to defaults!");
   });
 });

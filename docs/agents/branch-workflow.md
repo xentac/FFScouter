@@ -113,6 +113,34 @@ Rebase the merge onto its new parent set. `@` follows.
 jj rebase -s beta -o main -o feat/<a> -o feat/<b>
 ```
 
+## Stacked branches
+
+A stacked branch is a `feat/*` branch whose root is the tip of another `feat/*` branch, not `main`. If a feature needs code that a lower branch did not land on `main` yet, use a stack. A stack has no depth limit.
+
+1. Start the upper branch on the tip of the lower one:
+
+   ```sh
+   jj new feat/<lower>
+   ```
+
+2. List every branch of the stack as a parent of the megamerge, so that `jj log -r 'beta-'` shows the whole set:
+
+   ```sh
+   jj rebase -s beta -o main -o feat/<lower> -o feat/<upper>
+   ```
+
+   The lower branches are ancestors of the upper one, so these parents are redundant. They cause no conflicts. `main` is redundant in the same way today. Do not run `jj simplify-parents` on `beta`, because it also removes `main`.
+
+3. When the lower branch lands on `main`, rebase the next branch up onto `main`. `ROOT` is the first commit of that branch:
+
+   ```sh
+   jj rebase -s ROOT -o main
+   ```
+
+   Then remove the landed branch from the megamerge parents.
+
+The command in "Rebase features onto a new `main`" keeps a stack together. Its `-b` flag moves every commit that is not on `main`.
+
 ## Conflicts
 
 If two feature branches conflict, jj puts the conflict in the `beta` merge, not in the feature commits. Resolve it in `@` and squash the resolution into `beta` (`jj squash --into beta`). This is the only case where the merge commit carries changes of its own. Each feature branch stays clean against `main`.
