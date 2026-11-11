@@ -72,10 +72,13 @@ vi.mock("@utils/check_key", () => {
   };
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   document.body.innerHTML = "";
   vi.restoreAllMocks();
   localStorage.clear();
+  // Settings live in IndexedDB, so a test that turns a toggle off must not
+  // leave it off for the next test.
+  await ffconfig.reset();
   navigationListeners.length = 0;
   window.location.hash = "";
 });

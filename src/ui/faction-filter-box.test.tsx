@@ -39,7 +39,10 @@ function setup(
 beforeEach(() => {
   document.body.innerHTML = "";
   localStorage.clear();
-  ffconfig.reset();
+  // The reset changes the snapshot at once, which is what these tests
+  // need. It is not awaited: a setter commit that starts under fake timers
+  // never ends, so later commits to the store wait forever.
+  void ffconfig.reset();
 });
 
 afterEach(() => {

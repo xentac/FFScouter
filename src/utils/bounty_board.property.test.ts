@@ -31,7 +31,10 @@ import type { Timestamp } from "./types";
 
 const SEC = 1000;
 const MINUTE = 60 * SEC;
-const TEST_PREFIX = "ffscouter-bounty-property.";
+// Every page load in every run shares these Settings, because Settings are
+// not what these properties check.
+const config = new FFConfig("bounty-board-property-config");
+config.key = "test-key";
 
 // The retry rules from the comments in bounty_board.ts: transient faults
 // back off from 30 s, doubling to a cap of 8 min. A coded 4xx waits the
@@ -414,8 +417,6 @@ function memory_store(now: () => Timestamp, slow: number[]) {
 }
 
 function make_env(kind: "indexeddb" | "memory" = "indexeddb") {
-  localStorage.clear();
-  new FFConfig(TEST_PREFIX).key = "test-key";
   const clock = make_clock(Date.UTC(2026, 1, 2));
   const now = clock.now;
   const next: NextRequest = {
@@ -441,7 +442,7 @@ function make_env(kind: "indexeddb" | "memory" = "indexeddb") {
           schedule: () => () => {},
         });
   const new_page_cache = () =>
-    new BountyBoardCache(new FFConfig(TEST_PREFIX), {
+    new BountyBoardCache(config, {
       cache: store,
       query,
       submit,

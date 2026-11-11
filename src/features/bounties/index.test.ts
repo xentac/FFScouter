@@ -90,12 +90,12 @@ beforeEach(() => {
   }));
 });
 
-afterEach(() => {
+afterEach(async () => {
   unmount_bounty_board();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
-  ffconfig.reset();
-  ffconfig.key = "";
+  await ffconfig.reset();
+  await ffconfig.update({ key: "" });
 });
 
 describe("should_show_bounty_board", () => {

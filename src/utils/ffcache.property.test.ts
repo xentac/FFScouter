@@ -1,8 +1,9 @@
 // Model-based properties for FFCache. Each run applies a random sequence of
 // commands to the real cache and to a simple model, and checks after each
-// read that the two agree. The model holds the time, the rows of the
-// estimates, flights, and bounty board stores, and the idle closes that the
-// cache scheduled. A last property checks the 30-day analytics rule directly.
+// read that the two agree. The model holds the time and the rows of the
+// estimates, flights, and bounty board stores. A last property checks the
+// 30-day analytics rule directly. The properties of the connection lifecycle
+// (idle close, overlapping operations) are in idb.property.test.ts.
 import { fc, test } from "@fast-check/vitest";
 import { openDB } from "idb";
 import { expect } from "vitest";
@@ -12,7 +13,7 @@ import {
   type Clock,
   make_clock,
 } from "../tests/clock";
-import { FFCache, type Schedule, STORES } from "./ffcache";
+import { FFCache, STORES } from "./ffcache";
 import type {
   AnalyticsEntry,
   FFData,
@@ -29,24 +30,16 @@ const DAY = 24 * HOUR;
 
 type Row<T> = { data: T; expiry: Timestamp };
 
-// The model: the time, the rows that each store holds, and the idle closes
-// that the cache scheduled and did not cancel.
+// The model: the time and the rows that each store holds.
 type Model = {
   clock: Clock;
   rows: Map<PlayerId, Row<FFData>>;
   flights: Map<PlayerId, Row<PlayerFlightsResponse>>;
   board: Map<string, Row<BoardValue>>;
-  closes: Set<() => void>;
-  // While on, a scheduled idle close runs as soon as the current task ends,
-  // in place of 1 second later.
-  close_at_once: { on: boolean };
 };
-// `ops` counts the operations between start_op and end_op, and
-// `closed_during_ops` counts the closes that ran while one was open.
 type Real = {
   cache: FFCache;
   db_name: string;
-  watch: { ops: number; closed_during_ops: number };
 };
 
 // A row is live while its expiry is still ahead. Source: FFCache.get,
@@ -258,82 +251,6 @@ class CleanCmd implements fc.AsyncCommand<Model, Real> {
   toString = () => `clean_expired(force=${this.force})`;
 }
 
-// --- Idle close ---
-
-// Runs the idle closes that the cache scheduled and did not cancel. A close
-// schedules nothing, so the set does not grow while it runs.
-function run_closes(closes: Set<() => void>) {
-  for (const fn of closes) {
-    closes.delete(fn);
-    fn();
-  }
-}
-
-// Runs the pending idle closes, as if their 1 second had passed.
-class FireIdleCloseCmd implements fc.AsyncCommand<Model, Real> {
-  check = () => true;
-  async run(m: Model): Promise<void> {
-    run_closes(m.closes);
-  }
-  toString = () => "fire_idle_close()";
-}
-
-// One read, started without waiting for it. `check` compares its result
-// with the model.
-type Read = {
-  name: string;
-  start: (r: Real) => Promise<unknown>;
-  check: (m: Readonly<Model>, got: unknown) => void;
-};
-
-const read_get = (ids: PlayerId[]): Read => ({
-  name: `get(${ids.join(",")})`,
-  start: (r) => r.cache.get(ids),
-  check: (m, got) => {
-    for (const id of ids) {
-      expect((got as Map<PlayerId, unknown>).get(id)).toEqual(
-        want_row(m, m.rows.get(id)),
-      );
-    }
-  },
-});
-const read_flight = (id: PlayerId): Read => ({
-  name: `get_flight(${id})`,
-  start: (r) => r.cache.get_flight(id),
-  check: (m, got) => expect(got).toEqual(want_row(m, m.flights.get(id))),
-});
-const read_board = (key: string): Read => ({
-  name: `get_bounty_board(${key})`,
-  start: (r) => r.cache.get_bounty_board(key),
-  check: (m, got) => expect(got).toEqual(want_board(m, key)),
-});
-
-// Starts several reads at once. Each idle close that the cache schedules
-// meanwhile runs at once, so a close scheduled too early lands while another
-// read is still open. Rule: no close runs while an operation is open, and
-// every read returns the model's row.
-class OverlapCmd implements fc.AsyncCommand<Model, Real> {
-  constructor(readonly reads: Read[]) {}
-  check = () => true;
-  async run(m: Model, r: Real): Promise<void> {
-    m.close_at_once.on = true;
-    try {
-      const started = this.reads.map((read) => read.start(r));
-      // A close that an earlier command scheduled also runs now, so one
-      // that the reads did not cancel lands while they are open.
-      queueMicrotask(() => run_closes(m.closes));
-      const results = await Promise.all(started);
-      this.reads.forEach((read, i) => {
-        read.check(m, results[i]);
-      });
-    } finally {
-      m.close_at_once.on = false;
-    }
-    expect(r.watch.closed_during_ops).toBe(0);
-  }
-  toString = () => `overlap(${this.reads.map((r) => r.name).join(", ")})`;
-}
-
 // --- Arbitraries ---
 
 // Player IDs from a small range, so reads often hit rows that writes made.
@@ -432,16 +349,6 @@ const put_board_arb = fc
 const get_board_arb = board_key_arb.map((key) => new GetBoardCmd(key));
 const delete_board_arb = board_key_arb.map((key) => new DeleteBoardCmd(key));
 const clean_arb = fc.boolean().map((force) => new CleanCmd(force));
-const fire_idle_close_arb = fc.constant(new FireIdleCloseCmd());
-const read_arb: fc.Arbitrary<Read> = fc.oneof(
-  get_ids_arb.map(read_get),
-  player_id_arb.map(read_flight),
-  board_key_arb.map(read_board),
-);
-const overlap_arb = fc
-  .array(read_arb, { minLength: 2, maxLength: 4 })
-  .map((reads) => new OverlapCmd(reads));
-
 let db_counter = 0;
 
 // Pinned command sequences. Each one reads 1 ms before, on, or after an
@@ -489,58 +396,16 @@ const CLEAN_EDGES: Cmds = [
   advance(1),
   new CleanCmd(true),
 ];
-const READS_AFTER_CLOSE: Cmds = [
-  new UpdateCmd([estimate_with_ff(1, 1)]),
-  new UpdateFlightCmd(FLIGHT, HOUR),
-  new PutBoardCmd("board", BOARD, HOUR),
-  new FireIdleCloseCmd(),
-  new GetCmd([1]),
-  new FireIdleCloseCmd(),
-  new GetFlightCmd(1),
-  new FireIdleCloseCmd(),
-  new GetBoardCmd("board"),
-];
-const OVERLAPPING_READS: Cmds = [
-  new UpdateCmd([estimate_with_ff(1, 1)]),
-  new OverlapCmd([read_get([1]), read_flight(1), read_board("board")]),
-  new FireIdleCloseCmd(),
-  new OverlapCmd([read_board("board"), read_get([1, 2])]),
-];
-
-// Runs the commands against a fresh cache. The cache reads the model's clock
-// and schedules its idle close into the model.
+// Runs the commands against a fresh cache. The cache reads the model's
+// clock. Its idle close never runs, so the database stays open until
+// delete_db.
 async function run_model(cmds: Iterable<fc.AsyncCommand<Model, Real>>) {
   const clock = make_clock(Date.UTC(2026, 0, 1));
-  const closes = new Set<() => void>();
-  const close_at_once = { on: false };
-  const schedule: Schedule = (fn) => {
-    closes.add(fn);
-    if (close_at_once.on) {
-      queueMicrotask(() => {
-        if (closes.delete(fn)) fn();
-      });
-    }
-    return () => closes.delete(fn);
-  };
   const db_name = `ffcache-model-${db_counter++}`;
-  const cache = new FFCache(db_name, { now: clock.now, schedule });
-  // Watch the operation edges and the closes. Each method is an instance
-  // field, and the cache calls it through `this`, so the wrappers see every
-  // call.
-  const watch = { ops: 0, closed_during_ops: 0 };
-  const { start_op, end_op, close } = cache;
-  cache.start_op = () => {
-    watch.ops++;
-    return start_op();
-  };
-  cache.end_op = () => {
-    end_op();
-    watch.ops--;
-  };
-  cache.close = () => {
-    if (watch.ops > 0) watch.closed_during_ops++;
-    close();
-  };
+  const cache = new FFCache(db_name, {
+    now: clock.now,
+    schedule: () => () => {},
+  });
   try {
     await fc.asyncModelRun(
       () => ({
@@ -549,10 +414,8 @@ async function run_model(cmds: Iterable<fc.AsyncCommand<Model, Real>>) {
           rows: new Map(),
           flights: new Map(),
           board: new Map(),
-          closes,
-          close_at_once,
         },
-        real: { cache, db_name, watch },
+        real: { cache, db_name },
       }),
       cmds,
     );
@@ -563,8 +426,7 @@ async function run_model(cmds: Iterable<fc.AsyncCommand<Model, Real>>) {
 
 // Rule: an expired entry is never returned, and an entry that has not
 // expired is returned as it was written. Source: FFCache.get and the 1-hour
-// cache_interval of FFCache.update. No idle close fires, so the database
-// stays open until delete_db.
+// cache_interval of FFCache.update.
 test.prop(
   [fc.commands([update_arb, get_arb, ...clock_cmds], { maxCommands: 20 })],
   { examples: [[ESTIMATE_EDGE]] },
@@ -626,49 +488,6 @@ test.prop(
   "clean_expired never deletes a live entry, and a forced clean leaves no expired one",
   run_model,
 );
-
-// Rule: a read after an idle close returns the same value as before it.
-// The next operation opens the database again. Source: the idle close in
-// end_op, and the grilling on #54.
-test.prop(
-  [
-    fc.commands(
-      [
-        update_arb,
-        get_arb,
-        update_flight_arb,
-        get_flight_arb,
-        put_board_arb,
-        get_board_arb,
-        fire_idle_close_arb,
-        ...clock_cmds,
-      ],
-      { maxCommands: 20 },
-    ),
-  ],
-  { examples: [[READS_AFTER_CLOSE]] },
-)("a read after an idle close returns the same value", run_model);
-
-// Rule: the database never closes while an operation is running. Every
-// operation cancels the pending idle close when it starts, and the last one
-// to end schedules a new one. Source: start_op, end_op, and the grilling on
-// #54.
-test.prop(
-  [
-    fc.commands(
-      [
-        update_arb,
-        update_flight_arb,
-        put_board_arb,
-        overlap_arb,
-        fire_idle_close_arb,
-        ...clock_cmds,
-      ],
-      { maxCommands: 15 },
-    ),
-  ],
-  { examples: [[OVERLAPPING_READS]] },
-)("the database never closes while an operation is running", run_model);
 
 // --- Analytics ---
 

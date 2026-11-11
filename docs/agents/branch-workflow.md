@@ -22,7 +22,7 @@ jj config set --repo revsets.log 'present(@) | ancestors(immutable_heads().. ~ (
 
 The `immutable_heads()` setting lets you rewrite feature commits that a beta tag contains. The `revsets.log` setting hides commits that only a beta tag reaches. It still shows branches that you fetched from another remote.
 
-Leave `git.fetch` unset. A plain `jj git fetch` then reads only from `origin`. The section "Review pull requests" sets up the other remotes.
+Leave `git.fetch` unset. A plain `jj git fetch` then reads only from `origin`. The section "Review pull requests" covers pull requests and fork remotes.
 
 ## Divergent changes
 
@@ -113,6 +113,34 @@ Rebase the merge onto its new parent set. `@` follows.
 jj rebase -s beta -o main -o feat/<a> -o feat/<b>
 ```
 
+## Stacked branches
+
+A stacked branch is a `feat/*` branch whose root is the tip of another `feat/*` branch, not `main`. If a feature needs code that a lower branch did not land on `main` yet, use a stack. A stack has no depth limit.
+
+1. Start the upper branch on the tip of the lower one:
+
+   ```sh
+   jj new feat/<lower>
+   ```
+
+2. List every branch of the stack as a parent of the megamerge, so that `jj log -r 'beta-'` shows the whole set:
+
+   ```sh
+   jj rebase -s beta -o main -o feat/<lower> -o feat/<upper>
+   ```
+
+   The lower branches are ancestors of the upper one, so these parents are redundant. They cause no conflicts. `main` is redundant in the same way today. Do not run `jj simplify-parents` on `beta`, because it also removes `main`.
+
+3. When the lower branch lands on `main`, rebase the next branch up onto `main`. `ROOT` is the first commit of that branch:
+
+   ```sh
+   jj rebase -s ROOT -o main
+   ```
+
+   Then remove the landed branch from the megamerge parents.
+
+The command in "Rebase features onto a new `main`" keeps a stack together. Its `-b` flag moves every commit that is not on `main`.
+
 ## Conflicts
 
 If two feature branches conflict, jj puts the conflict in the `beta` merge, not in the feature commits. Resolve it in `@` and squash the resolution into `beta` (`jj squash --into beta`). This is the only case where the merge commit carries changes of its own. Each feature branch stays clean against `main`.
@@ -125,25 +153,23 @@ To release a beta from `main`, for example after every feature merged into `main
 
 ## Review pull requests
 
-Pull requests come in through a `pr` remote. It points at the `origin` URL and fetches the head of every pull request, whoever opened it. It fetches no branches and no tags of forks. Set it up once:
+GitHub keeps the head of every pull request at `refs/pull/<N>/head` on `origin`, whoever opened it. `jj git fetch` fetches only branches and tags, so it cannot fetch these refs ([jj-vcs/jj#4388](https://github.com/jj-vcs/jj/issues/4388)). Let git do that one fetch into `refs/remotes/pr/<N>`. jj then imports it as the remote bookmark `<N>@pr`. This needs no `pr` remote, and a later `jj git fetch` leaves `<N>@pr` alone. For pull request 37:
 
 ```sh
-jj git remote add pr git@github.com:xentac/FFScouter.git
-git config remote.pr.fetch '+refs/pull/*/head:refs/remotes/pr/*'
-jj config set --repo remotes.pr.fetch-tags '~*'
+git --no-pager fetch --no-tags origin +refs/pull/37/head:refs/remotes/pr/37
 ```
 
-Fetch it by name. Pull request 37 then shows up as the remote bookmark `37@pr`:
+If the user has the `jj pr-fetch` alias, `jj pr-fetch 37` runs the same fetch, takes more than one number, and prints each `<N>@pr`.
 
-```sh
-jj git fetch --remote pr
-```
+Older clones have a `pr` remote with a `refs/pull/*` fetch refspec. jj ignores that refspec, so `jj git fetch --remote pr` fetches nothing. Leave the remote in place: removing it also removes the `<N>@pr` bookmarks.
 
 To test a pull request with the features, add it as a parent of the megamerge. Conflicts go into `beta`, as with feature branches.
 
 ```sh
 jj rebase -s beta -o main -o feat/<a> -o 37@pr
 ```
+
+When the contributor pushes again, fetch again. The fetch moves `37@pr` to the new head, but `beta` keeps the old head as its parent. Run the rebase again to pick up the new head.
 
 To follow the unfinished `feat/*` branches of a contributor, add a remote for their fork. Fetch only their `feat/*` branches and no tags. A fork often keeps old copies of `beta` and `main`, and those come back as divergent changes. This example uses the `mavri` fork:
 

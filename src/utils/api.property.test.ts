@@ -242,6 +242,7 @@ const CHECK_KEY_BODY: FFCheckSuccess = {
   faction_id: 0,
   faction_premium_expires_at: 0,
   premium_entitlement_source: "none",
+  auto_od_insurance_payouts: false,
 };
 
 // A player with no current flight, as the player-flights endpoint sends it.
@@ -766,8 +767,8 @@ const RESULT_SHAPES: Record<
   ShapeCall,
   { body: string; check: (result: unknown) => void }
 > = {
-  // FFCheckSuccess. CheckKeyStatus caches the result and reads is_premium
-  // and is_registered from it.
+  // FFCheckSuccess. CheckKeyStatus caches the result and reads is_premium,
+  // is_registered and auto_od_insurance_payouts from it.
   check_key: {
     body: "[]",
     check: (result) => {
@@ -775,6 +776,7 @@ const RESULT_SHAPES: Record<
       const r = result as Fields<FFCheckSuccess>;
       expect(typeof r.is_premium).toBe("boolean");
       expect(typeof r.is_registered).toBe("boolean");
+      expect(typeof r.auto_od_insurance_payouts).toBe("boolean");
     },
   },
   // PlayerFlightsResponse. The flight processor reads current and
