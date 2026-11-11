@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
-// Properties for the FFConfig getters. Settings live in localStorage, which
-// the script does not control, so each getter must return a valid value of
-// its type for any stored value.
+// Properties for the FFConfig Settings. Every edition and any hand edit can
+// write the ffscouter-config database, so each Setting must read as a valid
+// value of its type for any stored value.
 import { fc, test } from "@fast-check/vitest";
-import { beforeEach, describe, expect } from "vitest";
+import { deleteDB } from "idb";
+import { describe, expect } from "vitest";
 import type { FFTarget } from "./api";
 import {
   type CachedTargets,
   ChainLinkType,
   ChainTabType,
+  CONFIG,
   CONFIG_DEFAULTS,
   ColorScheme,
   FactionsColDisplay,
@@ -16,11 +18,32 @@ import {
   GaugeMarkerJustify,
   GaugeMarkerType,
   MiniProfileDisplay,
+  read_legacy_settings,
+  read_setting,
+  type SettingKey,
+  type Settings,
   WarQuickAttackAction,
 } from "./ffconfig";
 import { Storage } from "./storage";
 
 const PREFIX = "ffconfig-property.";
+
+// The Settings that a set of stored records gives. ABSENT marks a Setting
+// with no record.
+const ABSENT = Symbol("absent");
+const stored_map = (entries: Record<string, unknown>) =>
+  new Map(Object.entries(entries).filter(([, v]) => v !== ABSENT));
+
+// Each IndexedDB run gets its own database.
+let db_count = 0;
+const next_db = () => `ffconfig-property-${db_count++}`;
+
+// One page load: a new FFConfig over the database, loaded.
+async function page_load(db_name: string): Promise<FFConfig> {
+  const config = new FFConfig(db_name, { legacy_prefix: PREFIX });
+  await config.load();
+  return config;
+}
 
 // Each enum getter and its enum. The storage key is the getter name.
 const ENUM_GETTERS: {
@@ -67,10 +90,6 @@ function stored_value_arb(members: readonly string[]): fc.Arbitrary<unknown> {
 }
 
 describe("FFConfig enum getter properties", () => {
-  beforeEach(() => {
-    localStorage.clear();
-  });
-
   for (const { getter, members } of ENUM_GETTERS) {
     // Rule: the getter returns a member of its enum for any stored value.
     // Source: the FFConfig getter, whose return type is the enum.
@@ -78,10 +97,10 @@ describe("FFConfig enum getter properties", () => {
     test.prop([stored_value_arb(members)], {
       examples: [["not-a-scheme"]],
     })(`${getter} returns a valid member for any stored value`, (stored) => {
-      // The setter writes through the same Storage, so this is the stored
-      // shape that the getter reads.
-      new Storage(PREFIX).set(getter, stored);
-      const value = new FFConfig(PREFIX)[getter];
+      const value = read_setting(
+        stored_map({ [getter]: stored }),
+        getter as SettingKey,
+      );
       expect(members).toContain(value);
     });
   }
@@ -93,8 +112,9 @@ describe("FFConfig enum getter properties", () => {
 // declared type is `any`, so no rule says what a valid stored value is.
 // ---------------------------------------------------------------------------
 
-// Real numbers only: JSON writes NaN and the infinities as null, and -0 as 0,
-// so localStorage can hold no other number. -0 maps to 0 for the same reason.
+// Real numbers only. A record can hold NaN and the infinities, but they are
+// not valid values, so the wrong-type values below cover them. -0 maps to 0,
+// because the old localStorage Settings could not hold -0.
 const finite_arb = fc
   .oneof(
     fc.integer({ min: -1_000_000, max: 1_000_000 }),
@@ -151,7 +171,9 @@ const cached_targets_arb: fc.Arbitrary<CachedTargets> = fc.record(
   { requiredKeys: ["targets", "expiry", "filters"] },
 );
 
-const is_number = (v: unknown): v is number => typeof v === "number";
+// A finite number. NaN and the infinities are not valid number settings.
+const is_number = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v);
 const is_number_or_null = (v: unknown) => v === null || is_number(v);
 const is_boolean = (v: unknown) => typeof v === "boolean";
 const is_string = (v: unknown) => typeof v === "string";
@@ -283,17 +305,25 @@ const VALUE_GETTERS: ValueGetter[] = [
   },
 ];
 
-// Marks a setting that is not in storage at all.
-const ABSENT = Symbol("absent");
-
 // Values of the wrong type for most getters: any JSON value, plus near-valid
 // values that a hand edit or another build could leave, such as a number
-// saved as text. Some draws have the right type by chance.
+// saved as text, and numbers that are not finite. Some draws have the right
+// type by chance.
 const any_stored_arb = fc.oneof(
   fc.jsonValue(),
-  fc.constantFrom<unknown>("1", "true", "false", "", 1, true, [], {}, [
-    "#ff0000",
-  ]),
+  fc.constantFrom<unknown>(
+    "1",
+    "true",
+    "false",
+    "",
+    1,
+    true,
+    [],
+    {},
+    ["#ff0000"],
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+  ),
 );
 
 // A stored setting: mostly a valid value of the getter's type, else nothing
@@ -307,56 +337,75 @@ function stored_setting_arb(entry: ValueGetter): fc.Arbitrary<unknown> {
   );
 }
 
-// Whether the stored setting is a value of the getter's declared type.
-// Storage reads a stored null as nothing stored, so null counts as no value.
+// Whether the stored setting is a value of the getter's declared type. A
+// stored null is a value only for a nullable setting, whose default is null.
 function has_value(entry: ValueGetter, stored: unknown): boolean {
-  return stored !== ABSENT && stored !== null && entry.is_valid(stored);
+  return stored !== ABSENT && entry.is_valid(stored);
 }
 
 describe("FFConfig value getter properties", () => {
-  beforeEach(() => {
-    localStorage.clear();
-  });
-
   for (const entry of VALUE_GETTERS) {
     // Rule: the getter returns the stored value when it has the declared
     // type, and the default otherwise. Source: the getter's return type, and
     // the rule decided in #65 that an invalid stored value counts as the
-    // default. Nothing stored, or a stored null, also reads as the default.
-    // The default is the CONFIG_DEFAULTS entry where one exists, else what
-    // the getter returns when nothing is stored. A stored value of the wrong
-    // type once came back unchecked (#88).
+    // default. Nothing stored also reads as the default. The default is the
+    // CONFIG_DEFAULTS entry where one exists, else what the getter returns
+    // when nothing is stored. A stored value of the wrong type once came
+    // back unchecked (#88).
     test.prop([stored_setting_arb(entry)], {
       examples: [[entry.wrong_type]],
     })(
       `${entry.name} returns a stored value of its type, else the default`,
       (stored) => {
-        localStorage.clear();
-        const fallback = entry.get(new FFConfig(PREFIX));
+        const key = entry.name as SettingKey;
+        const fallback = read_setting(new Map(), key);
         if (entry.name in CONFIG_DEFAULTS) {
           expect(fallback).toEqual(
             CONFIG_DEFAULTS[entry.name as keyof typeof CONFIG_DEFAULTS],
           );
         }
-        const storage = new Storage(PREFIX);
-        if (stored !== ABSENT) storage.set(entry.name, stored);
-        const value = entry.get(new FFConfig(PREFIX));
-        // Compare with the stored form: JSON writes -0 as 0.
-        const want = has_value(entry, stored)
-          ? storage.get(entry.name)
-          : fallback;
-        expect(value).toEqual(want);
+        const value = read_setting(stored_map({ [key]: stored }), key);
+        expect(value).toEqual(has_value(entry, stored) ? stored : fallback);
       },
     );
+  }
 
-    // Rule: a value written through the setter reads back unchanged, and a
-    // null written to a nullable setting reads back as null. Source: the
-    // setter and getter pair, a storage write and a storage read.
+  // A valid value for each value getter, as a player who changed every
+  // setting could have.
+  const all_valid_arb = fc.record(
+    Object.fromEntries(VALUE_GETTERS.map((e) => [e.name, e.valid_arb])),
+  );
+
+  // Rule: a value that update writes reads back unchanged on the next page
+  // load, and a null written to a nullable setting reads back as null.
+  // Source: ADR 0016, a write commits to IndexedDB and a load reads it.
+  test.prop([all_valid_arb])(
+    "every setting reads back on the next page load",
+    async (values) => {
+      const db_name = next_db();
+      // chain_max_ff falls back to chain_ff_target only when it is invalid,
+      // so both read back as written.
+      await (await page_load(db_name)).update(values as Partial<Settings>);
+      const loaded = await page_load(db_name);
+      for (const entry of VALUE_GETTERS) {
+        expect(entry.get(loaded), entry.name).toEqual(values[entry.name]);
+      }
+      await deleteDB(db_name);
+    },
+  );
+
+  // Rule: a value written through a deprecated setter reads back from the
+  // snapshot at once. Source: the setters, which change the snapshot before
+  // their commit. One FFConfig serves every run of one property. Each
+  // property gets its own database, because fake-indexeddb keeps every
+  // finished transaction and scans them all for each new one.
+  for (const entry of VALUE_GETTERS) {
+    const config = new FFConfig(next_db());
     test.prop([entry.valid_arb])(
       `${entry.name} reads back the value its setter wrote`,
       (value) => {
-        entry.set(new FFConfig(PREFIX), value as never);
-        expect(entry.get(new FFConfig(PREFIX))).toEqual(value);
+        entry.set(config, value as never);
+        expect(entry.get(config)).toEqual(value);
       },
     );
   }
@@ -369,23 +418,53 @@ describe("FFConfig value getter properties", () => {
     ),
   );
 
-  // Rule: after reset, every setting reads as its CONFIG_DEFAULTS entry.
-  // Source: FFConfig.reset, which the Reset button of the settings panel
-  // calls, and CONFIG_DEFAULTS.
+  // Rule: after reset, every setting reads as its CONFIG_DEFAULTS entry,
+  // also on the next page load. Source: FFConfig.reset, which the Reset
+  // button of the settings panel calls, and CONFIG_DEFAULTS.
   test.prop([all_settings_arb])(
     "after reset every setting reads as its default",
+    async (settings) => {
+      const db_name = next_db();
+      const config = await page_load(db_name);
+      await config.update(settings as Partial<Settings>);
+      await config.reset();
+      for (const c of [config, await page_load(db_name)]) {
+        for (const [name, want] of Object.entries(CONFIG_DEFAULTS)) {
+          expect(c[name as keyof typeof CONFIG_DEFAULTS], name).toEqual(want);
+        }
+      }
+      await deleteDB(db_name);
+    },
+  );
+});
+
+describe("the one-time copy from localStorage", () => {
+  // Any value for each setting, as the old Storage wrote it.
+  const all_legacy_arb = fc.record(
+    Object.fromEntries(
+      Object.values(CONFIG).map((name) => [name, fc.jsonValue()]),
+    ),
+    { requiredKeys: [] },
+  );
+
+  // Rule: the copy keeps each stored value as stored, without the type
+  // check, so a value that only a newer build knows survives it. Source:
+  // the user's decision on #125 (copy raw, check on read). The old Storage
+  // reads an item without a value as nothing, so the copy skips it too.
+  test.prop([all_legacy_arb])(
+    "the copy reads every stored setting as the old Storage held it",
     (settings) => {
+      localStorage.clear();
       const storage = new Storage(PREFIX);
       for (const [name, value] of Object.entries(settings)) {
         storage.set(name, value);
       }
-      new FFConfig(PREFIX).reset();
-      const config = new FFConfig(PREFIX);
-      for (const [name, want] of Object.entries(CONFIG_DEFAULTS)) {
-        expect(config[name as keyof typeof CONFIG_DEFAULTS], name).toEqual(
-          want,
-        );
+      const want = new Map<string, unknown>();
+      for (const [name, value] of Object.entries(settings)) {
+        const stored = JSON.parse(JSON.stringify({ value })).value;
+        if (stored !== undefined) want.set(name, stored);
       }
+      expect(read_legacy_settings(PREFIX)).toEqual(want);
     },
   );
 });

@@ -620,6 +620,43 @@ test("poll_traveling_flights adds data-earliest-arrival and data-latest-arrival 
   container.remove();
 });
 
+test("poll_traveling_flights clears the cached flight of every player who is not traveling", async () => {
+  vi.mocked(check_key_status.is_premium).mockResolvedValue(true);
+  vi.mocked(ffscouter.get_flights).mockResolvedValue({
+    player_id: 111,
+    current: null,
+    recent_flights: [],
+  });
+
+  const statuses: [PlayerId, string][] = [
+    [111, "Traveling"],
+    [222, "Okay"],
+    [333, "Hospital"],
+    [444, "Abroad"],
+  ];
+  const container = document.createElement("div");
+  container.innerHTML = statuses
+    .map(
+      ([id, status]) => `
+        <div class="enemy" data-earliest-arrival="1" data-latest-arrival="2">
+          <a href="/profiles.php?XID=${id}">Player ${id}</a>
+          <div class="status">${status}</div>
+        </div>`,
+    )
+    .join("");
+  document.body.appendChild(container);
+
+  await poll_traveling_flights(container);
+
+  const cleared = vi
+    .mocked(ffscouter.clear_flight_cache)
+    .mock.calls.map(([id]) => id);
+  expect(cleared).toEqual([222, 333, 444]);
+  expect(vi.mocked(ffscouter.get_flights).mock.calls).toEqual([[111]]);
+  expect(container.querySelector("[data-earliest-arrival]")).toBeNull();
+  expect(container.querySelector("[data-latest-arrival]")).toBeNull();
+});
+
 test("poll_traveling_flights does not add data-earliest-arrival and data-latest-arrival if user is NOT premium", async () => {
   vi.mocked(check_key_status.is_premium).mockResolvedValue(false);
 

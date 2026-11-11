@@ -56,7 +56,6 @@ const set_enabled = (enabled: boolean) => {
 beforeEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
-  ffconfig.reset();
   vi.mocked(torn_page).mockImplementation((page) => page === "item");
   vi.mocked(query_od_insurance_plans).mockResolvedValue({
     result: PLANS_RESPONSE,
@@ -68,7 +67,10 @@ beforeEach(() => {
   document.body.innerHTML = skeleton;
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // reset fires ff-config-updated when its commit ends, so it runs while
+  // this test's feature and mocks are still in place.
+  await act(() => ffconfig.reset());
   act(() => stop_od_insurance());
   document.body.innerHTML = "";
 });

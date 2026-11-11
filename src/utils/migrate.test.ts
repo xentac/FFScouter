@@ -148,12 +148,13 @@ describe("run_migration", () => {
     expect(v3_read("debug_logs")).toBe(true);
   });
 
-  test("migrated values are readable by FFConfig", () => {
+  test("migrated values are readable by FFConfig", async () => {
     localStorage.setItem("limited_key", "test-key");
     v2_set("debug-logs", "false");
     v2_set("chain-ff-target", "2.0");
-    run_migration();
-    const config = new FFConfig("ffsv3-config");
+    // The first load runs the migration, then copies the v3 keys.
+    const config = new FFConfig("migrate-test-config");
+    await config.load();
     expect(config.key).toBe("test-key");
     expect(config.debug_logs).toBe(false);
     expect(config.chain_ff_target).toBe(2.0);
