@@ -25,12 +25,11 @@ import {
   type OdInsurancePlan,
   type OdInsurancePlansResponse,
   query_bounty_seller_board,
-  query_flights,
   query_od_insurance_plans,
   query_stats,
   submit_bounty_seller_claim,
 } from "./api";
-import type { FFData, PlayerFlightsResponse, PlayerId } from "./types";
+import type { FFData, PlayerId } from "./types";
 
 // ============================================================================
 // Arbitraries
@@ -207,13 +206,11 @@ describe("query_stats properties", () => {
 // ============================================================================
 // The other API calls
 // ============================================================================
-// check_key, query_flights, the bounty seller calls, and the OD Insurance
-// plans call. Each one reads a status, a body, and rate-limit headers that
+// check_key, the bounty seller calls, and the OD Insurance plans call. Each one reads a status, a body, and rate-limit headers that
 // the script does not control.
 
 type CallName =
   | "check_key"
-  | "query_flights"
   | "query_bounty_seller_board"
   | "accept_bounty_seller_policy"
   | "submit_bounty_seller_claim"
@@ -245,19 +242,11 @@ const CHECK_KEY_BODY: FFCheckSuccess = {
   auto_od_insurance_payouts: false,
 };
 
-// A player with no current flight, as the player-flights endpoint sends it.
-const FLIGHTS_BODY = { player_id: 1, current: null, recent_flights: [] };
-
 const CALLS: Record<CallName, CallSpec> = {
   check_key: {
     run: (requester) => check_key("key", requester),
     ok_statuses: [200],
     valid_body: CHECK_KEY_BODY,
-  },
-  query_flights: {
-    run: (requester) => query_flights("key", 1, requester),
-    ok_statuses: [200],
-    valid_body: FLIGHTS_BODY,
   },
   query_bounty_seller_board: {
     run: (requester) => query_bounty_seller_board("key", requester),
@@ -777,18 +766,6 @@ const RESULT_SHAPES: Record<
       expect(typeof r.is_premium).toBe("boolean");
       expect(typeof r.is_registered).toBe("boolean");
       expect(typeof r.auto_od_insurance_payouts).toBe("boolean");
-    },
-  },
-  // PlayerFlightsResponse. The flight processor reads current and
-  // recent_flights.
-  query_flights: {
-    body: "{}",
-    check: (result) => {
-      expect(is_record(result)).toBe(true);
-      const r = result as Fields<PlayerFlightsResponse>;
-      expect(Number.isInteger(r.player_id)).toBe(true);
-      expect(r.current === null || is_record(r.current)).toBe(true);
-      expect(Array.isArray(r.recent_flights)).toBe(true);
     },
   },
   // BountySellerBoardResponse. The board view reads board.targets.
