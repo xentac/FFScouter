@@ -10,7 +10,6 @@
 import { fc, test } from "@fast-check/vitest";
 import { expect } from "vitest";
 import { type Clock, make_clock } from "../tests/clock";
-import { prop_with_known_bugs } from "../tests/known-bugs";
 import type { FFApiQueryResponse, FFApiRateLimits } from "./api";
 import type { FFCache } from "./ffcache";
 import type { FFConfig } from "./ffconfig";
@@ -772,26 +771,14 @@ const delay_of = (c: DelayCase): number => {
 // the limit resets" and "If we've passed the reset time" (which gives the
 // short initial delay), and setTimeout, which runs a NaN or negative delay
 // at once (#55).
-prop_with_known_bugs(
-  [delay_case_arb],
-  [
-    {
-      // Owns the inputs with a NaN remaining count or an invalid reset time,
-      // which a bad rate-limit header gives.
-      issue: "https://github.com/xentac/FFScouter/issues/91",
-      example: [
-        { now: START, remaining: Number.NaN, rate_limit: 1, reset_offset: 1 },
-      ],
-      applies: (c) => Number.isNaN(c.remaining) || Number.isNaN(c.reset_offset),
-    },
-    {
-      // Owns the inputs with no request left and a reset time in the past.
-      issue: "https://github.com/xentac/FFScouter/issues/102",
-      example: [{ now: START, remaining: 0, rate_limit: 0, reset_offset: -1 }],
-      applies: (c) => c.remaining <= 0 && c.reset_offset < 0,
-    },
+// Examples: a NaN remaining count, which a bad rate-limit header gave (#91),
+// and no request left with a reset time in the past (#102).
+test.prop([delay_case_arb], {
+  examples: [
+    [{ now: START, remaining: Number.NaN, rate_limit: 1, reset_offset: 1 }],
+    [{ now: START, remaining: 0, rate_limit: 0, reset_offset: -1 }],
   ],
-)(
+})(
   "the next API delay is finite, not negative, and waits for the reset",
   (c) => {
     const delay = delay_of(c);

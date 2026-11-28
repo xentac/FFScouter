@@ -299,6 +299,41 @@ test("calculate_next_run works", () => {
   ).toEqual(1000);
 });
 
+test("calculate_next_run gives the initial delay when the reset time has passed with no requests left", () => {
+  const f = new FFScouter(config);
+
+  expect(
+    f.calculate_next_api_run({
+      reset_time: new Date(Date.now() - 1),
+      remaining: 0,
+      rate_limit: 0,
+      this_minute: 0,
+    }),
+  ).toEqual(100);
+});
+
+test("calculate_next_run gives the default delay for limits that are not numbers", () => {
+  const f = new FFScouter(config);
+
+  expect(
+    f.calculate_next_api_run({
+      reset_time: new Date(Date.now() + 1000),
+      remaining: Number.NaN,
+      rate_limit: 100,
+      this_minute: 0,
+    }),
+  ).toEqual(1000);
+
+  expect(
+    f.calculate_next_api_run({
+      reset_time: new Date(Number.NaN),
+      remaining: 0,
+      rate_limit: 100,
+      this_minute: 100,
+    }),
+  ).toEqual(1000);
+});
+
 test("next_run is calculated based on limits returned", async () => {
   const c = new FFCache("name");
 

@@ -586,20 +586,26 @@ export class FFScouter {
   };
 
   calculate_next_api_run = (limits: FFApiRateLimits): number => {
+    const ms_left = limits.reset_time.getTime() - this.now();
+    let delay: number;
+    // If we've passed the reset time (even with no requests left: the
+    // browser clock can run ahead of the server's)
+    if (ms_left < 0) {
+      delay = this.api_initial_delay;
+    }
     // If we have no more requests, wait till the limit resets
-    if (limits.remaining <= 0) {
-      return limits.reset_time.getTime() - this.now();
-      // If we've passed the reset time
-    } else if (limits.reset_time.getTime() < this.now()) {
-      return this.api_initial_delay;
+    else if (limits.remaining <= 0) {
+      delay = ms_left;
     }
     // If we are in our first 25% of requests, let them spam quickly
     else if (limits.rate_limit * 0.75 < limits.remaining) {
-      return this.api_default_delay;
+      delay = this.api_default_delay;
     } else {
-      const ms_left = limits.reset_time.getTime() - this.now();
-      return ms_left / limits.remaining;
+      delay = ms_left / limits.remaining;
     }
+    // setTimeout runs a NaN or negative delay at once, so never return one.
+    if (!Number.isFinite(delay)) return this.api_default_delay;
+    return Math.max(0, delay);
   };
 
   /**
