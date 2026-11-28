@@ -100,13 +100,16 @@ function stored_target_index(): number {
 }
 
 export function get_next_target_index(maxLen: number): number {
-  const val = stored_target_index();
+  // An index past the list reads as 0, and the next index follows from the
+  // index that this press gives.
+  const stored = stored_target_index();
+  const val = stored < maxLen ? stored : 0;
   let nextVal = val + 1;
   if (nextVal >= maxLen) {
     nextVal = 0;
   }
   ffconfig.chain_target_index = nextVal;
-  return val < maxLen ? val : 0;
+  return val;
 }
 
 export function get_random_chain_target(): FFTarget | null {

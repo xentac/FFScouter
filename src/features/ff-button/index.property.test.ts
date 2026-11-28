@@ -8,7 +8,6 @@ import { fc, test } from "@fast-check/vitest";
 import type { FFTarget } from "@utils/api";
 import { type CachedTargets, ffconfig } from "@utils/ffconfig";
 import { describe, expect } from "vitest";
-import { prop_with_known_bugs } from "../../tests/known-bugs";
 import {
   filters_changed,
   get_active_filters,
@@ -195,25 +194,17 @@ describe("chain button target rotation", () => {
     expect(c.targets.map((t) => t.player_id)).toContain(got?.player_id);
   });
 
-  // Known bug #107: a stored index at or past the end of the list gives the
-  // first target, and then the first target again, so the last target is
-  // skipped in that round. It owns every case whose start is a whole number
-  // at or past the list length.
-  const PAST_END = {
-    issue: "https://github.com/xentac/FFScouter/issues/107",
-    example: [{ start: 2, targets: targets_of(2) }] as [RotationCase],
-    applies: ({ start, targets }: RotationCase) =>
-      Number.isInteger(start) && start >= targets.length,
-  };
-
   // Rule: pressing the button once per target visits every target, and the
   // rotation then repeats with the list length as its period. Source: the
   // ticket lead for #86 and get_next_target_index, which moves to the next
   // index and wraps to 0 at the end of the list.
-  prop_with_known_bugs([rotation_case_arb], [PAST_END], {
+  test.prop([rotation_case_arb], {
     // Start on the last target of a short list: an off-by-one at the wrap
-    // shows here at once. The negative and fractional starts are #106.
+    // shows here at once. The negative and fractional starts are #106, and
+    // the starts past the end are #107.
     examples: [
+      [{ start: 2, targets: targets_of(2) }],
+      [{ start: 5, targets: targets_of(3) }],
       [{ start: 1, targets: targets_of(2) }],
       [{ start: 2, targets: targets_of(3) }],
       [{ start: -1, targets: targets_of(2) }],

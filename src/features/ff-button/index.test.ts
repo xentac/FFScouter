@@ -105,6 +105,22 @@ test("a negative or fractional stored index reads as 0 (#106)", () => {
   expect(get_random_chain_target()?.player_id).toBe(222);
 });
 
+test("a stored index past the list starts over and then moves on (#107)", () => {
+  ffconfig.chain_targets = {
+    targets: [
+      { player_id: 111, name: "T1" },
+      { player_id: 222, name: "T2" },
+    ] as any[],
+    expiry: Date.now() + 100000,
+    filters: get_active_filters(),
+  };
+
+  ffconfig.chain_target_index = 2;
+  expect(get_random_chain_target()?.player_id).toBe(111);
+  expect(get_random_chain_target()?.player_id).toBe(222);
+  expect(get_random_chain_target()?.player_id).toBe(111);
+});
+
 test("update_ff_targets queries API and resets index on success", async () => {
   ffconfig.key = "test-api-key";
   const mockResponse = {
