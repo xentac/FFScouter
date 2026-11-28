@@ -11,7 +11,6 @@ import {
   type Clock,
   make_clock,
 } from "../tests/clock";
-import { prop_with_known_bugs } from "../tests/known-bugs";
 import {
   CLAIM_CREATE_RESPONSE,
   SELLER_BOARD_RESPONSE,
@@ -640,22 +639,18 @@ async function claim_race_keeps_board_fresh({
   }
 }
 
-// Known bug #108 owns the inputs where the claim starts one macrotask after
-// the lookup (the lookup counts as starting at 1 at the earliest). The
-// claim's POST then answers just before the lookup writes the new board: the
-// claim reads the stale board, the lookup writes the new one, and the claim
-// writes the stale board back. The in-memory store makes this order exact.
-prop_with_known_bugs(
-  [claim_race_arb],
-  [
-    {
-      issue: "https://github.com/xentac/FFScouter/issues/108",
-      example: [{ lookup_ticks: 0, claim_ticks: 2, request_ticks: 0 }],
-      applies: ({ lookup_ticks, claim_ticks }) =>
-        claim_ticks === Math.max(lookup_ticks, 1) + 1,
-    },
-  ],
-)(
+// The counterexample of #108: the claim starts one macrotask after the
+// lookup, so it read the stale board before the lookup wrote the new one, and
+// wrote the stale board back after it.
+const CLAIM_READS_BEFORE_FETCH_WRITE: ClaimRace = {
+  lookup_ticks: 0,
+  claim_ticks: 2,
+  request_ticks: 0,
+};
+
+test.prop([claim_race_arb], {
+  examples: [[CLAIM_READS_BEFORE_FETCH_WRITE]],
+})(
   "BountyBoardCache keeps a board fetched during a claim fresh",
   claim_race_keeps_board_fresh,
 );

@@ -79,6 +79,12 @@ export class BountyBoardCache {
   private submit: typeof submit_bounty_seller_claim;
   private now: () => Timestamp;
   private inflight: Promise<BountySellerBoardResponse> | null = null;
+  // The board writes on this page, run one at a time. submit_claim reads the
+  // stored board and writes it back with the claims folded in. Without this,
+  // a fetch that writes a new board between the two is overwritten by the
+  // stale one (#108). Two tabs can still race: FFCache has no
+  // read-modify-write in one transaction.
+  private board_writes: Promise<unknown> = Promise.resolve();
 
   constructor(
     config: FFConfig,
@@ -121,6 +127,13 @@ export class BountyBoardCache {
     } catch (err) {
       log.error(`Failed to write bounty board cache '${key}'`, err);
     }
+  };
+
+  // Runs fn after every board write that this page started before it.
+  private with_board_lock = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = this.board_writes.then(fn);
+    this.board_writes = run.catch(() => {});
+    return run;
   };
 
   private remove = async (key: string): Promise<void> => {
@@ -190,20 +203,23 @@ export class BountyBoardCache {
     // fetched_at and the expiry are deliberately kept: board targets don't
     // change at claim time (tiers deplete at credit time), so the claim must
     // not extend the board's freshness window.
-    const cached = await this.read<CachedBoard>(BOARD_CACHE_KEY);
-    if (cached) {
-      await this.write<CachedBoard>(
-        BOARD_CACHE_KEY,
-        {
-          response: {
-            board: cached.value.response.board,
-            claims: resp.result.claims,
+    const fold = async () => {
+      const cached = await this.read<CachedBoard>(BOARD_CACHE_KEY);
+      if (cached) {
+        await this.write<CachedBoard>(
+          BOARD_CACHE_KEY,
+          {
+            response: {
+              board: cached.value.response.board,
+              claims: resp.result.claims,
+            },
+            fetched_at: cached.value.fetched_at,
           },
-          fetched_at: cached.value.fetched_at,
-        },
-        cached.expiry,
-      );
-    }
+          cached.expiry,
+        );
+      }
+    };
+    await this.with_board_lock(fold);
     // A successful seller call disproves any remembered board failure
     // (e.g. consent accepted since the 403 was cached)
     await this.remove(BOARD_FAILURE_KEY);
@@ -241,10 +257,12 @@ export class BountyBoardCache {
         throw new Error("Empty bounty board response");
       }
       const now = this.now();
-      await this.write<CachedBoard>(
-        BOARD_CACHE_KEY,
-        { response: resp.result, fetched_at: now },
-        now + BOUNTY_BOARD_EXPIRY_MS,
+      await this.with_board_lock(() =>
+        this.write<CachedBoard>(
+          BOARD_CACHE_KEY,
+          { response: resp.result, fetched_at: now },
+          now + BOUNTY_BOARD_EXPIRY_MS,
+        ),
       );
       await this.remove(BOARD_FAILURE_KEY);
       return resp.result;

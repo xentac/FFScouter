@@ -532,6 +532,68 @@ test("submit_claim does not extend the board freshness window", async () => {
   expect(query).toHaveBeenCalledTimes(2);
 });
 
+// #108: the claim read the stale board, the lookup wrote the new one, and
+// the claim then wrote the stale board back over it.
+test("a claim during a board fetch does not write the stale board back", async () => {
+  set_key();
+  const newer = {
+    ...SELLER_BOARD_RESPONSE,
+    board: { ...SELLER_BOARD_RESPONSE.board, generated_at: 1770009999 },
+  };
+  const store = new FFCache(test_db, { now });
+
+  // The claim POST answers once the board request is open, and the board
+  // request answers once the claim has started to read the stored board.
+  let query_called = () => {};
+  const query_open = new Promise<void>((resolve) => {
+    query_called = resolve;
+  });
+  let claim_read_started = () => {};
+  const claim_reading = new Promise<void>((resolve) => {
+    claim_read_started = resolve;
+  });
+  const read = store.get_bounty_board;
+  let board_reads = 0;
+  store.get_bounty_board = <T>(key: string) => {
+    // Read 1 stores the first board, read 2 is the second lookup, read 3 is the
+    // claim.
+    if (key === "board" && ++board_reads === 3) claim_read_started();
+    return read<T>(key);
+  };
+  const query = vi
+    .fn()
+    .mockResolvedValue({ result: SELLER_BOARD_RESPONSE, blank: false })
+    .mockResolvedValueOnce({ result: SELLER_BOARD_RESPONSE, blank: false })
+    .mockImplementationOnce(async () => {
+      query_called();
+      await claim_reading;
+      return { result: newer, blank: false };
+    });
+  const submit = vi.fn(async () => {
+    await query_open;
+    return { result: CLAIM_CREATE_RESPONSE, blank: false };
+  });
+  const make_page = () =>
+    new BountyBoardCache(new FFConfig(TEST_PREFIX), {
+      cache: store,
+      query,
+      submit: submit as never,
+      now,
+    });
+
+  await make_page().get_board();
+  advance(BOUNTY_BOARD_FRESHNESS_FLOOR_MS);
+  const page = make_page();
+  await Promise.all([page.get_board(), page.submit_claim()]);
+  expect(query).toHaveBeenCalledTimes(2);
+
+  // A new page inside the floor of the second fetch serves the newer board
+  // with no request.
+  const board = await make_page().get_board();
+  expect(query).toHaveBeenCalledTimes(2);
+  expect(board.board).toEqual(newer.board);
+});
+
 test("submit_claim without a cached board records nothing", async () => {
   set_key();
   const query = vi
