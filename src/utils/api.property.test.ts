@@ -3,7 +3,6 @@
 // any body, and any headers.
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
-import { prop_with_known_bugs } from "../tests/known-bugs";
 import {
   CLAIM_CREATE_RESPONSE,
   POLICY_ACCEPT_RESPONSE,
@@ -479,7 +478,7 @@ type OddLimits = {
 };
 
 // Valid limits with at most one header value replaced by an odd value.
-// Mostly none, so the known NaN bug owns a small share of the inputs.
+// Mostly none, so most calls return limits to check.
 const odd_limits_arb: fc.Arbitrary<OddLimits> = fc.record({
   limits: limits_arb,
   odd: fc.oneof(
@@ -509,15 +508,6 @@ function odd_headers_of({ limits, odd }: OddLimits): string {
 }
 
 const call_name_arb = fc.constantFrom(...CALL_NAMES);
-
-// Known bug: a rate-limit header value that is not a number gives NaN or
-// Infinity counts, or an invalid reset time. It owns every input with a
-// value that does not start with a whole number of at most 12 digits. 12
-// digits keep a reset time in seconds inside the range of a Date.
-const HEADER_NAN_BUG = "https://github.com/xentac/FFScouter/issues/91";
-
-const reads_as_whole_number = (value: string) =>
-  /^[+-]?\d{1,12}(?!\d)/.test(value.trim());
 
 describe("rate-limit header properties", () => {
   // Rule: the limits that a call returns are the ones its rate-limit
@@ -554,23 +544,18 @@ describe("rate-limit header properties", () => {
   // reset time. Source: FFApiRateLimits, whose fields are numbers and a
   // Date, and the request engine, which computes its next delay from them.
   // Precondition: the call returns limits.
-  prop_with_known_bugs<[CallName, OddLimits]>(
-    [call_name_arb, odd_limits_arb],
-    [
-      {
-        issue: HEADER_NAN_BUG,
-        example: [
-          "check_key",
-          {
-            limits: { reset: 1_768_192_440, limit: 120, remaining: 118 },
-            odd: { field: "remaining", value: "abc" },
-          },
-        ],
-        applies: (_call, { odd }) =>
-          odd !== null && !reads_as_whole_number(odd.value),
-      },
+  test.prop([call_name_arb, odd_limits_arb], {
+    examples: [
+      // Regression for https://github.com/xentac/FFScouter/issues/91.
+      [
+        "check_key",
+        {
+          limits: { reset: 1_768_192_440, limit: 120, remaining: 118 },
+          odd: { field: "remaining", value: "abc" },
+        },
+      ],
     ],
-  )(
+  })(
     "returned limits hold finite counts and a valid reset time",
     async (call, odd_limits) => {
       const outcome = await call_outcome(

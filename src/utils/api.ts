@@ -386,17 +386,27 @@ const parse_limit_headers = (
   const reset_time_str = headers.get("x-ratelimit-reset-timestamp");
   const remaining_str = headers.get("x-ratelimit-remaining");
   const rate_limit_str = headers.get("x-ratelimit-limit");
-  if (reset_time_str && remaining_str && rate_limit_str) {
-    const remaining = Number.parseInt(remaining_str, 10);
-    const rate_limit = Number.parseInt(rate_limit_str, 10);
-    const this_minute = rate_limit - remaining;
-    return {
-      reset_time: new Date(Number.parseInt(reset_time_str, 10) * 1000),
-      remaining,
-      rate_limit,
-      this_minute,
-    };
+  if (!reset_time_str || !remaining_str || !rate_limit_str) {
+    return undefined;
   }
+  const remaining = Number.parseInt(remaining_str, 10);
+  const rate_limit = Number.parseInt(rate_limit_str, 10);
+  const reset_time = new Date(Number.parseInt(reset_time_str, 10) * 1000);
+  // A value that is not a number reads as no limits, the same as a missing
+  // header, so the request engine never paces itself from NaN (#55).
+  if (
+    !Number.isFinite(remaining) ||
+    !Number.isFinite(rate_limit) ||
+    Number.isNaN(reset_time.getTime())
+  ) {
+    return undefined;
+  }
+  return {
+    reset_time,
+    remaining,
+    rate_limit,
+    this_minute: rate_limit - remaining,
+  };
 };
 
 export const check_key = async (
