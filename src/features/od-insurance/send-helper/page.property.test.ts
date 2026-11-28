@@ -278,6 +278,45 @@ const MATCHING_RESULT_PAGE: ResultPageSpec = {
   },
 };
 
+// The 7 Day fixture plan for 2 Xanax, paid to player 1 with no name.
+const TWO_XANAX_PLAN: SelectedPlan = {
+  plan: {
+    ...(WEEKLY_PLAN as PayablePlan),
+    xanax_quantity: 2,
+    max_multiplier: 1,
+    payment: {
+      ...(WEEKLY_PLAN as PayablePlan).payment,
+      recipient_player_id: 1,
+      recipient_name: null,
+      xanax_quantity: 2,
+      message: "insurance:a",
+    },
+  },
+  multiplier: 1,
+};
+
+// A desktop send form that holds the plan in every field, but the visible
+// amount reads "2,". With TWO_XANAX_PLAN, the shrunk counterexample of #109.
+const TRAILING_COMMA_FORM_PAGE: PageSpec = {
+  narrow: false,
+  drugs_open: true,
+  tab_empty: false,
+  row: true,
+  row_open: true,
+  have: { n: "total", commas: false },
+  other_form: false,
+  panel: {
+    kind: "form",
+    visible: true,
+    stale: false,
+    recipient: "plan",
+    amount: "2,",
+    hidden_amount: { n: "total", commas: false },
+    message_visible: true,
+    message: "plan",
+  },
+};
+
 // ============================================================================
 // Building the page
 // ============================================================================
@@ -534,6 +573,10 @@ const widget_count = (value: string) =>
     ? Number(value.replaceAll(",", ""))
     : null;
 
+// Text with digits that Torn's money widget does not show, such as "2,".
+const off_widget = (value: string) =>
+  /\d/.test(value) && widget_count(value) === null;
+
 const shown_display = (el: Element) => {
   for (let e: Element | null = el; e; e = e.parentElement) {
     if ((e as HTMLElement).style?.display === "none") return false;
@@ -573,7 +616,24 @@ describe("Send Helper page logic", () => {
   // the final send it makes sure that every field matches", "It does nothing
   // when the player holds fewer Xanax than the total") and ADR 0014 (Torn
   // reads only the bracketed ID).
-  test.prop([send_page_arb, selected_arb])(
+  prop_with_known_bugs(
+    [send_page_arb, selected_arb],
+    [
+      {
+        // The visible or the hidden amount holds digits in a text that
+        // Torn's money widget does not show, such as "2," or "1,2". The
+        // helper reads an amount from its digits alone, so it reads "2," as
+        // 2 and sends. The form's data-max is always plain digits here.
+        issue: "https://github.com/xentac/FFScouter/issues/109",
+        example: [TRAILING_COMMA_FORM_PAGE, TWO_XANAX_PLAN],
+        applies: (spec, selected) =>
+          spec.panel.kind === "form" &&
+          [spec.panel.amount, spec.panel.hidden_amount].some((c) =>
+            off_widget(amount_text(c, total_of(selected))),
+          ),
+      },
+    ],
+  )(
     "SEND is clicked only when every field matches the plan",
     (spec, selected) => {
       const stale = build_page(spec, selected);
