@@ -154,12 +154,6 @@ describe("extract_id_from_url", () => {
     [url_arb],
     [
       {
-        // Owns: text that is not an absolute URL. new URL throws on it.
-        issue: "https://github.com/xentac/FFScouter/issues/99",
-        example: [""],
-        applies: (url) => !URL.canParse(url),
-      },
-      {
         // Owns: an absolute URL whose first non-empty XID or user2ID value
         // does not start with a positive integer, such as "abc", "0", or
         // "-1". Number.parseInt gives NaN, 0, or a negative number for it.
@@ -174,6 +168,9 @@ describe("extract_id_from_url", () => {
         },
       },
     ],
+    // Fixed bugs, pinned so they do not come back. #99: "" is not an
+    // absolute URL, and new URL threw on it.
+    { examples: [[""]] },
   )("any text gives a positive integer or null", (url) => {
     expect(is_player_id_or_null(extract_id_from_url(url))).toBe(true);
   });

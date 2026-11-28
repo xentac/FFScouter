@@ -108,6 +108,12 @@ test("extract_id_from_url extracts user IDs from standard XID and user2ID parame
   ).toBeNull();
 });
 
+test("extract_id_from_url returns null for text that is not an absolute URL", () => {
+  expect(extract_id_from_url("")).toBeNull();
+  expect(extract_id_from_url("/profiles.php?XID=1")).toBeNull();
+  expect(extract_id_from_url("not a url")).toBeNull();
+});
+
 test("get_activity_status parses online/idle/offline from canonical Torn markup fixtures", () => {
   const cases: [string, "online" | "idle" | "offline"][] = [
     [warRowOffline, "offline"],

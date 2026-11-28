@@ -44,8 +44,14 @@ export enum GaugeAttachMode {
 }
 
 export function extract_id_from_url(url: string): PlayerId | null {
-  const parsed = new URL(url);
-  const search = new URLSearchParams(parsed.search);
+  // Text that is not an absolute URL, such as a relative href, names no
+  // player. new URL throws on it.
+  let search: URLSearchParams;
+  try {
+    search = new URL(url).searchParams;
+  } catch {
+    return null;
+  }
 
   for (const param of ID_PARAMS) {
     const v = search.get(param);
