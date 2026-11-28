@@ -109,6 +109,35 @@ export const CONFIG_DEFAULTS = {
   bounty_attack_action: WarQuickAttackAction.NEW_TAB,
 } as const;
 
+// Type checks for stored settings. localStorage can hold any JSON value, so
+// a getter checks the stored value against its declared type. Only types are
+// checked, not ranges.
+const is_finite_number = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v);
+const is_boolean = (v: unknown): v is boolean => typeof v === "boolean";
+const is_string = (v: unknown): v is string => typeof v === "string";
+const is_string_array = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.every(is_string);
+// An object, not null and not an array. Its fields are not checked here.
+const is_object = <K extends string>(
+  v: unknown,
+): v is Partial<Record<K, unknown>> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+// The top-level shape of CachedTargets. The fields of each target and of
+// the filters are not checked: the targets come from the live get-targets
+// API unchecked, and one odd field there must not discard the whole cache.
+function is_cached_targets(v: unknown): v is CachedTargets {
+  return (
+    is_object<keyof CachedTargets>(v) &&
+    Array.isArray(v.targets) &&
+    v.targets.every((t: unknown) => is_object(t)) &&
+    is_finite_number(v.expiry) &&
+    (v.last_updated === undefined || is_finite_number(v.last_updated)) &&
+    is_object(v.filters)
+  );
+}
+
 enum CONFIG {
   KEY = "key",
   LOW_FF_RANGE = "low_ff_range",
@@ -181,8 +210,38 @@ export class FFConfig {
       : fallback;
   }
 
+  // A setting of another type. A stored value that is not of that type reads
+  // as the fallback, as an unknown enum value does. The stored value stays.
+  private get_valid<T, F>(
+    key: CONFIG,
+    is_valid: (v: unknown) => v is T,
+    fallback: F,
+  ): T | F {
+    const stored: unknown = this.storage.get(key);
+    return is_valid(stored) ? stored : fallback;
+  }
+
+  // A number stored as text, such as "2", is not a number and reads as the
+  // fallback.
+  private get_number(key: CONFIG, fallback: number): number {
+    return this.get_valid(key, is_finite_number, fallback);
+  }
+
+  // Unset reads as null, and so does a stored value that is not a number.
+  private get_nullable_number(key: CONFIG): number | null {
+    return this.get_valid(key, is_finite_number, null);
+  }
+
+  private get_boolean(key: CONFIG, fallback: boolean): boolean {
+    return this.get_valid(key, is_boolean, fallback);
+  }
+
+  private get_string(key: CONFIG, fallback: string): string {
+    return this.get_valid(key, is_string, fallback);
+  }
+
   get key(): TornApiKey {
-    return this.storage.get(CONFIG.KEY) ?? "";
+    return this.get_string(CONFIG.KEY, "");
   }
 
   set key(key: TornApiKey) {
@@ -190,9 +249,7 @@ export class FFConfig {
   }
 
   get low_ff_range(): number {
-    return (
-      this.storage.get(CONFIG.LOW_FF_RANGE) ?? CONFIG_DEFAULTS.low_ff_range
-    );
+    return this.get_number(CONFIG.LOW_FF_RANGE, CONFIG_DEFAULTS.low_ff_range);
   }
 
   set low_ff_range(val: number) {
@@ -200,9 +257,7 @@ export class FFConfig {
   }
 
   get high_ff_range(): number {
-    return (
-      this.storage.get(CONFIG.HIGH_FF_RANGE) ?? CONFIG_DEFAULTS.high_ff_range
-    );
+    return this.get_number(CONFIG.HIGH_FF_RANGE, CONFIG_DEFAULTS.high_ff_range);
   }
 
   set high_ff_range(val: number) {
@@ -210,9 +265,7 @@ export class FFConfig {
   }
 
   get max_ff_range(): number {
-    return (
-      this.storage.get(CONFIG.MAX_FF_RANGE) ?? CONFIG_DEFAULTS.max_ff_range
-    );
+    return this.get_number(CONFIG.MAX_FF_RANGE, CONFIG_DEFAULTS.max_ff_range);
   }
 
   set max_ff_range(val: number) {
@@ -220,9 +273,9 @@ export class FFConfig {
   }
 
   get chain_button_enabled(): boolean {
-    return (
-      this.storage.get(CONFIG.CHAIN_BUTTON_ENABLED) ??
-      CONFIG_DEFAULTS.chain_button_enabled
+    return this.get_boolean(
+      CONFIG.CHAIN_BUTTON_ENABLED,
+      CONFIG_DEFAULTS.chain_button_enabled,
     );
   }
 
@@ -267,9 +320,9 @@ export class FFConfig {
   }
 
   get chain_ff_target(): number {
-    return (
-      this.storage.get(CONFIG.CHAIN_FF_TARGET) ??
-      CONFIG_DEFAULTS.chain_ff_target
+    return this.get_number(
+      CONFIG.CHAIN_FF_TARGET,
+      CONFIG_DEFAULTS.chain_ff_target,
     );
   }
 
@@ -278,10 +331,7 @@ export class FFConfig {
   }
 
   get chain_min_level(): number | null {
-    return (
-      this.storage.get(CONFIG.CHAIN_MIN_LEVEL) ??
-      CONFIG_DEFAULTS.chain_min_level
-    );
+    return this.get_nullable_number(CONFIG.CHAIN_MIN_LEVEL);
   }
 
   set chain_min_level(val: number | null) {
@@ -293,10 +343,7 @@ export class FFConfig {
   }
 
   get chain_max_level(): number | null {
-    return (
-      this.storage.get(CONFIG.CHAIN_MAX_LEVEL) ??
-      CONFIG_DEFAULTS.chain_max_level
-    );
+    return this.get_nullable_number(CONFIG.CHAIN_MAX_LEVEL);
   }
 
   set chain_max_level(val: number | null) {
@@ -308,8 +355,9 @@ export class FFConfig {
   }
 
   get chain_inactive(): boolean {
-    return (
-      this.storage.get(CONFIG.CHAIN_INACTIVE) ?? CONFIG_DEFAULTS.chain_inactive
+    return this.get_boolean(
+      CONFIG.CHAIN_INACTIVE,
+      CONFIG_DEFAULTS.chain_inactive,
     );
   }
 
@@ -318,9 +366,7 @@ export class FFConfig {
   }
 
   get chain_min_ff(): number | null {
-    return (
-      this.storage.get(CONFIG.CHAIN_MIN_FF) ?? CONFIG_DEFAULTS.chain_min_ff
-    );
+    return this.get_nullable_number(CONFIG.CHAIN_MIN_FF);
   }
 
   set chain_min_ff(val: number | null) {
@@ -332,10 +378,11 @@ export class FFConfig {
   }
 
   get chain_max_ff(): number {
-    return (
-      this.storage.get(CONFIG.CHAIN_MAX_FF) ??
-      this.storage.get(CONFIG.CHAIN_FF_TARGET) ??
-      CONFIG_DEFAULTS.chain_max_ff
+    // An invalid chain_max_ff counts as absent, so it falls back to
+    // chain_ff_target, which must be valid too.
+    return this.get_number(
+      CONFIG.CHAIN_MAX_FF,
+      this.get_number(CONFIG.CHAIN_FF_TARGET, CONFIG_DEFAULTS.chain_max_ff),
     );
   }
 
@@ -345,9 +392,9 @@ export class FFConfig {
   }
 
   get chain_factionless(): boolean {
-    return (
-      this.storage.get(CONFIG.CHAIN_FACTIONLESS) ??
-      CONFIG_DEFAULTS.chain_factionless
+    return this.get_boolean(
+      CONFIG.CHAIN_FACTIONLESS,
+      CONFIG_DEFAULTS.chain_factionless,
     );
   }
 
@@ -356,9 +403,9 @@ export class FFConfig {
   }
 
   get ff_history_enabled(): boolean {
-    return (
-      this.storage.get(CONFIG.FF_HISTORY_ENABLED) ??
-      CONFIG_DEFAULTS.ff_history_enabled
+    return this.get_boolean(
+      CONFIG.FF_HISTORY_ENABLED,
+      CONFIG_DEFAULTS.ff_history_enabled,
     );
   }
 
@@ -403,7 +450,7 @@ export class FFConfig {
   }
 
   get debug_logs(): boolean {
-    return this.storage.get(CONFIG.DEBUG_LOGS) ?? CONFIG_DEFAULTS.debug_logs;
+    return this.get_boolean(CONFIG.DEBUG_LOGS, CONFIG_DEFAULTS.debug_logs);
   }
 
   set debug_logs(val: boolean) {
@@ -412,9 +459,9 @@ export class FFConfig {
   }
 
   get analytics_enabled(): boolean {
-    return (
-      this.storage.get(CONFIG.ANALYTICS_ENABLED) ??
-      CONFIG_DEFAULTS.analytics_enabled
+    return this.get_boolean(
+      CONFIG.ANALYTICS_ENABLED,
+      CONFIG_DEFAULTS.analytics_enabled,
     );
   }
 
@@ -423,9 +470,9 @@ export class FFConfig {
   }
 
   get network_interception_enabled(): boolean {
-    return (
-      this.storage.get(CONFIG.NETWORK_INTERCEPTION_ENABLED) ??
-      CONFIG_DEFAULTS.network_interception_enabled
+    return this.get_boolean(
+      CONFIG.NETWORK_INTERCEPTION_ENABLED,
+      CONFIG_DEFAULTS.network_interception_enabled,
     );
   }
 
@@ -434,9 +481,9 @@ export class FFConfig {
   }
 
   get status_attack_links_enabled(): boolean {
-    return (
-      this.storage.get(CONFIG.STATUS_ATTACK_LINKS_ENABLED) ??
-      CONFIG_DEFAULTS.status_attack_links_enabled
+    return this.get_boolean(
+      CONFIG.STATUS_ATTACK_LINKS_ENABLED,
+      CONFIG_DEFAULTS.status_attack_links_enabled,
     );
   }
 
@@ -445,9 +492,9 @@ export class FFConfig {
   }
 
   get settings_panel_own_profile_only(): boolean {
-    return (
-      this.storage.get(CONFIG.SETTINGS_PANEL_OWN_PROFILE_ONLY) ??
-      CONFIG_DEFAULTS.settings_panel_own_profile_only
+    return this.get_boolean(
+      CONFIG.SETTINGS_PANEL_OWN_PROFILE_ONLY,
+      CONFIG_DEFAULTS.settings_panel_own_profile_only,
     );
   }
 
@@ -456,9 +503,9 @@ export class FFConfig {
   }
 
   get faction_filter_enabled(): boolean {
-    return (
-      this.storage.get(CONFIG.FACTION_FILTER_ENABLED) ??
-      CONFIG_DEFAULTS.faction_filter_enabled
+    return this.get_boolean(
+      CONFIG.FACTION_FILTER_ENABLED,
+      CONFIG_DEFAULTS.faction_filter_enabled,
     );
   }
 
@@ -467,9 +514,9 @@ export class FFConfig {
   }
 
   get war_filter_enabled(): boolean {
-    return (
-      this.storage.get(CONFIG.WAR_FILTER_ENABLED) ??
-      CONFIG_DEFAULTS.war_filter_enabled
+    return this.get_boolean(
+      CONFIG.WAR_FILTER_ENABLED,
+      CONFIG_DEFAULTS.war_filter_enabled,
     );
   }
 
@@ -478,9 +525,9 @@ export class FFConfig {
   }
 
   get stat_distribution_badge_enabled(): boolean {
-    return (
-      this.storage.get(CONFIG.STAT_DISTRIBUTION_BADGE_ENABLED) ??
-      CONFIG_DEFAULTS.stat_distribution_badge_enabled
+    return this.get_boolean(
+      CONFIG.STAT_DISTRIBUTION_BADGE_ENABLED,
+      CONFIG_DEFAULTS.stat_distribution_badge_enabled,
     );
   }
 
@@ -489,9 +536,9 @@ export class FFConfig {
   }
 
   get bounty_board_enabled(): boolean {
-    return (
-      this.storage.get(CONFIG.BOUNTY_BOARD_ENABLED) ??
-      CONFIG_DEFAULTS.bounty_board_enabled
+    return this.get_boolean(
+      CONFIG.BOUNTY_BOARD_ENABLED,
+      CONFIG_DEFAULTS.bounty_board_enabled,
     );
   }
 
@@ -500,9 +547,9 @@ export class FFConfig {
   }
 
   get od_insurance_enabled(): boolean {
-    return (
-      this.storage.get(CONFIG.OD_INSURANCE_ENABLED) ??
-      CONFIG_DEFAULTS.od_insurance_enabled
+    return this.get_boolean(
+      CONFIG.OD_INSURANCE_ENABLED,
+      CONFIG_DEFAULTS.od_insurance_enabled,
     );
   }
 
@@ -523,9 +570,9 @@ export class FFConfig {
   }
 
   get debug_disable_pda_http(): boolean {
-    return (
-      this.storage.get(CONFIG.DEBUG_DISABLE_PDA_HTTP) ??
-      CONFIG_DEFAULTS.debug_disable_pda_http
+    return this.get_boolean(
+      CONFIG.DEBUG_DISABLE_PDA_HTTP,
+      CONFIG_DEFAULTS.debug_disable_pda_http,
     );
   }
 
@@ -534,9 +581,9 @@ export class FFConfig {
   }
 
   get debug_force_react_fallback(): boolean {
-    return (
-      this.storage.get(CONFIG.DEBUG_FORCE_REACT_FALLBACK) ??
-      CONFIG_DEFAULTS.debug_force_react_fallback
+    return this.get_boolean(
+      CONFIG.DEBUG_FORCE_REACT_FALLBACK,
+      CONFIG_DEFAULTS.debug_force_react_fallback,
     );
   }
 
@@ -557,9 +604,9 @@ export class FFConfig {
   }
 
   get gauge_marker_scale(): number {
-    return (
-      this.storage.get(CONFIG.GAUGE_MARKER_SCALE) ??
-      CONFIG_DEFAULTS.gauge_marker_scale
+    return this.get_number(
+      CONFIG.GAUGE_MARKER_SCALE,
+      CONFIG_DEFAULTS.gauge_marker_scale,
     );
   }
 
@@ -568,9 +615,9 @@ export class FFConfig {
   }
 
   get gauge_marker_border_width(): number {
-    return (
-      this.storage.get(CONFIG.GAUGE_MARKER_BORDER_WIDTH) ??
-      CONFIG_DEFAULTS.gauge_marker_border_width
+    return this.get_number(
+      CONFIG.GAUGE_MARKER_BORDER_WIDTH,
+      CONFIG_DEFAULTS.gauge_marker_border_width,
     );
   }
 
@@ -603,8 +650,10 @@ export class FFConfig {
   }
 
   get custom_colors(): string[] | null {
-    return (
-      this.storage.get(CONFIG.CUSTOM_COLORS) ?? CONFIG_DEFAULTS.custom_colors
+    return this.get_valid(
+      CONFIG.CUSTOM_COLORS,
+      is_string_array,
+      CONFIG_DEFAULTS.custom_colors,
     );
   }
 
@@ -625,7 +674,7 @@ export class FFConfig {
   }
 
   get faction_filter_collapsed(): boolean {
-    return this.storage.get(CONFIG.FACTION_FILTER_COLLAPSED) ?? false;
+    return this.get_boolean(CONFIG.FACTION_FILTER_COLLAPSED, false);
   }
 
   set faction_filter_collapsed(val: boolean) {
@@ -641,7 +690,7 @@ export class FFConfig {
   }
 
   get war_filter_collapsed(): boolean {
-    return this.storage.get(CONFIG.WAR_FILTER_COLLAPSED) ?? false;
+    return this.get_boolean(CONFIG.WAR_FILTER_COLLAPSED, false);
   }
 
   set war_filter_collapsed(val: boolean) {
@@ -649,7 +698,7 @@ export class FFConfig {
   }
 
   get chain_targets(): CachedTargets | null {
-    return this.storage.get(CONFIG.CHAIN_TARGETS);
+    return this.get_valid(CONFIG.CHAIN_TARGETS, is_cached_targets, null);
   }
 
   set chain_targets(val: CachedTargets | null) {
@@ -661,7 +710,7 @@ export class FFConfig {
   }
 
   get chain_target_index(): number {
-    return this.storage.get(CONFIG.CHAIN_TARGET_INDEX) ?? 0;
+    return this.get_number(CONFIG.CHAIN_TARGET_INDEX, 0);
   }
 
   set chain_target_index(val: number) {

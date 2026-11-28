@@ -4,7 +4,6 @@
 // its type for any stored value.
 import { fc, test } from "@fast-check/vitest";
 import { beforeEach, describe, expect } from "vitest";
-import { prop_with_known_bugs } from "../tests/known-bugs";
 import type { FFTarget } from "./api";
 import {
   type CachedTargets,
@@ -94,10 +93,6 @@ describe("FFConfig enum getter properties", () => {
 // declared type is `any`, so no rule says what a valid stored value is.
 // ---------------------------------------------------------------------------
 
-// Every non-enum getter reads a stored value unchecked, so a stored value of
-// the wrong type comes back from the getter.
-const WRONG_TYPE_BUG = "https://github.com/xentac/FFScouter/issues/88";
-
 // Real numbers only: JSON writes NaN and the infinities as null, and -0 as 0,
 // so localStorage can hold no other number. -0 maps to 0 for the same reason.
 const finite_arb = fc
@@ -122,11 +117,26 @@ const ff_target_arb = fc.record({
   source: fc.string(),
 });
 
+// A target with odd fields, as the live API could send: some fields missing
+// or null. The getter keeps it, since it checks only the cache's shape.
+const odd_target_arb = fc.record(
+  {
+    player_id: fc.integer({ min: 1, max: 4_000_000 }),
+    name: fc.string(),
+    fair_fight: fc.option(fc.double({ min: 1, max: 100, noNaN: true })),
+    bss_public: fc.option(fc.integer({ min: 0 })),
+  },
+  { requiredKeys: ["player_id"] },
+) as fc.Arbitrary<FFTarget>;
+
 // A chain target cache as the chain button saves it, with or without the
 // optional last_updated. Field types come from CachedTargets.
 const cached_targets_arb: fc.Arbitrary<CachedTargets> = fc.record(
   {
-    targets: fc.array(ff_target_arb, { maxLength: 4 }),
+    targets: fc.array(
+      fc.oneof({ weight: 3, arbitrary: ff_target_arb }, odd_target_arb),
+      { maxLength: 4 },
+    ),
     expiry: fc.integer({ min: 0 }),
     filters: fc.record({
       minlevel: fc.option(fc.integer({ min: 1, max: 100 })),
@@ -145,53 +155,24 @@ const is_number = (v: unknown): v is number => typeof v === "number";
 const is_number_or_null = (v: unknown) => v === null || is_number(v);
 const is_boolean = (v: unknown) => typeof v === "boolean";
 const is_string = (v: unknown) => typeof v === "string";
-// An object whose named fields can be any value, for a field-by-field check.
+// An object, not null and not an array, whose named fields can be any value.
 const is_record = <K extends string>(
   v: unknown,
 ): v is Partial<Record<K, unknown>> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-// The declared type of FFTarget, field by field.
-const FF_TARGET_FIELDS: Record<keyof FFTarget, (v: unknown) => boolean> = {
-  player_id: is_number,
-  name: is_string,
-  level: is_number,
-  fair_fight: is_number,
-  bss_public: is_number,
-  bss_public_timestamp: is_number,
-  bs_estimate: is_number,
-  bs_estimate_human: is_string,
-  last_action: is_number,
-  source: is_string,
-};
-
-// The declared type of CachedTargets, field by field.
+// The top-level shape of CachedTargets: each target is an object, and the
+// filters are an object. Fields inside a target or the filters are not
+// checked. Source: the decision on #88. The targets come from the live API
+// unchecked, so one odd field must not discard the whole cache.
 function is_cached_targets(v: unknown): boolean {
-  if (
-    !is_record<keyof CachedTargets>(v) ||
-    !Array.isArray(v.targets) ||
-    !is_number(v.expiry)
-  ) {
-    return false;
-  }
-  if (v.last_updated !== undefined && !is_number(v.last_updated)) return false;
-  const targets_ok = v.targets.every(
-    (t: unknown) =>
-      is_record<keyof FFTarget>(t) &&
-      Object.entries(FF_TARGET_FIELDS).every(([field, ok]) =>
-        ok(t[field as keyof FFTarget]),
-      ),
-  );
-  const f = v.filters;
   return (
-    targets_ok &&
-    is_record<keyof CachedTargets["filters"]>(f) &&
-    is_number_or_null(f.minlevel) &&
-    is_number_or_null(f.maxlevel) &&
-    is_number_or_null(f.minff) &&
-    is_number(f.maxff) &&
-    is_boolean(f.inactive) &&
-    is_boolean(f.factionless)
+    is_record<keyof CachedTargets>(v) &&
+    Array.isArray(v.targets) &&
+    v.targets.every((t: unknown) => is_record(t)) &&
+    is_number(v.expiry) &&
+    (v.last_updated === undefined || is_number(v.last_updated)) &&
+    is_record(v.filters)
   );
 }
 
@@ -316,8 +297,7 @@ const any_stored_arb = fc.oneof(
 );
 
 // A stored setting: mostly a valid value of the getter's type, else nothing
-// stored, a stored null, or any other value. The weights keep the values of
-// the wrong type, which the known bug owns, well under its 20% share.
+// stored, a stored null, or any other value.
 function stored_setting_arb(entry: ValueGetter): fc.Arbitrary<unknown> {
   return fc.oneof(
     { weight: 9, arbitrary: entry.valid_arb },
@@ -344,20 +324,11 @@ describe("FFConfig value getter properties", () => {
     // the rule decided in #65 that an invalid stored value counts as the
     // default. Nothing stored, or a stored null, also reads as the default.
     // The default is the CONFIG_DEFAULTS entry where one exists, else what
-    // the getter returns when nothing is stored.
-    prop_with_known_bugs(
-      [stored_setting_arb(entry)],
-      [
-        {
-          issue: WRONG_TYPE_BUG,
-          example: [entry.wrong_type],
-          // Owns each stored value, other than null, that is not of the
-          // declared type.
-          applies: (stored) =>
-            stored !== ABSENT && stored !== null && !entry.is_valid(stored),
-        },
-      ],
-    )(
+    // the getter returns when nothing is stored. A stored value of the wrong
+    // type once came back unchecked (#88).
+    test.prop([stored_setting_arb(entry)], {
+      examples: [[entry.wrong_type]],
+    })(
       `${entry.name} returns a stored value of its type, else the default`,
       (stored) => {
         localStorage.clear();

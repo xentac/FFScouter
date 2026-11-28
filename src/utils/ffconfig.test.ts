@@ -13,6 +13,33 @@ import {
 } from "./ffconfig";
 import { Storage } from "./storage";
 
+// A full target, with every field of FFTarget.
+const TARGET = {
+  player_id: 1,
+  name: "p1",
+  level: 10,
+  fair_fight: 2.5,
+  bss_public: 0,
+  bss_public_timestamp: 0,
+  bs_estimate: 100,
+  bs_estimate_human: "100",
+  last_action: 0,
+  source: "ffscouter",
+};
+
+const VALID_TARGETS = {
+  targets: [TARGET],
+  expiry: 0,
+  filters: {
+    minlevel: null,
+    maxlevel: 50,
+    minff: null,
+    maxff: 2.5,
+    inactive: true,
+    factionless: false,
+  },
+};
+
 let config: FFConfig;
 
 beforeEach(() => {
@@ -136,7 +163,7 @@ test("FFConfig sets and gets custom configuration values", () => {
   expect(config.bounty_attack_action).toEqual(WarQuickAttackAction.CURRENT);
 
   const mockTargets = {
-    targets: [{ player_id: 1, name: "p1" } as any],
+    targets: [TARGET],
     expiry: 12345,
     filters: {
       minlevel: 10,
@@ -251,4 +278,89 @@ test("an enum setting with an unknown stored value reads as its default", () => 
 test("an enum setting keeps a known stored value", () => {
   config.color_scheme = ColorScheme.NEON;
   expect(new FFConfig("test-config").color_scheme).toBe(ColorScheme.NEON);
+});
+
+test("a setting stored with the wrong type reads as its default", () => {
+  // A hand edit or another build can store any JSON value.
+  const storage = new Storage("test-config");
+  storage.set("low_ff_range", "1");
+  storage.set("chain_target_index", "1");
+  storage.set("chain_min_level", "1");
+  storage.set("chain_button_enabled", "false");
+  storage.set("faction_filter_collapsed", "true");
+  storage.set("key", 1);
+  storage.set("custom_colors", "#ff0000");
+  expect(config.low_ff_range).toBe(CONFIG_DEFAULTS.low_ff_range);
+  expect(config.chain_target_index).toBe(0);
+  expect(config.chain_min_level).toBeNull();
+  expect(config.chain_button_enabled).toBe(
+    CONFIG_DEFAULTS.chain_button_enabled,
+  );
+  expect(config.faction_filter_collapsed).toBe(false);
+  expect(config.key).toBe("");
+  expect(config.custom_colors).toBeNull();
+});
+
+test("a number stored as text is not read as a number", () => {
+  new Storage("test-config").set("gauge_marker_scale", "2");
+  expect(config.gauge_marker_scale).toBe(CONFIG_DEFAULTS.gauge_marker_scale);
+});
+
+test("a setting of the right type keeps its stored value, without range checks", () => {
+  const storage = new Storage("test-config");
+  storage.set("gauge_marker_scale", -5);
+  storage.set("chain_target_index", 1.5);
+  storage.set("chain_button_enabled", false);
+  storage.set("custom_colors", ["#ff0000"]);
+  expect(config.gauge_marker_scale).toBe(-5);
+  expect(config.chain_target_index).toBe(1.5);
+  expect(config.chain_button_enabled).toBe(false);
+  expect(config.custom_colors).toEqual(["#ff0000"]);
+});
+
+test("an invalid chain_max_ff falls back to a valid chain_ff_target", () => {
+  const storage = new Storage("test-config");
+  storage.set("chain_max_ff", "3");
+  storage.set("chain_ff_target", 3.5);
+  expect(config.chain_max_ff).toBe(3.5);
+});
+
+test("an invalid chain_max_ff and chain_ff_target read as the default", () => {
+  const storage = new Storage("test-config");
+  storage.set("chain_max_ff", "3");
+  storage.set("chain_ff_target", "3.5");
+  expect(config.chain_max_ff).toBe(CONFIG_DEFAULTS.chain_max_ff);
+});
+
+test("chain_targets keeps a stored cache of its declared type", () => {
+  new Storage("test-config").set("chain_targets", VALID_TARGETS);
+  expect(config.chain_targets).toEqual(VALID_TARGETS);
+});
+
+test("chain_targets with the wrong top-level shape reads as null", () => {
+  const storage = new Storage("test-config");
+  storage.set("chain_targets", { expiry: 0 });
+  expect(config.chain_targets).toBeNull();
+  storage.set("chain_targets", { ...VALID_TARGETS, targets: [null] });
+  expect(config.chain_targets).toBeNull();
+  storage.set("chain_targets", { ...VALID_TARGETS, expiry: "0" });
+  expect(config.chain_targets).toBeNull();
+  storage.set("chain_targets", { ...VALID_TARGETS, filters: "none" });
+  expect(config.chain_targets).toBeNull();
+  storage.set("chain_targets", { ...VALID_TARGETS, last_updated: "now" });
+  expect(config.chain_targets).toBeNull();
+});
+
+test("chain_targets keeps a cache whose targets have odd fields", () => {
+  // The targets come from the live API unchecked. One odd field must not
+  // discard the whole cache, so fields inside a target are not checked.
+  const odd = {
+    ...VALID_TARGETS,
+    targets: [
+      { ...TARGET, fair_fight: null },
+      { player_id: 2, name: "p2" },
+    ],
+  };
+  new Storage("test-config").set("chain_targets", odd);
+  expect(config.chain_targets).toEqual(odd);
 });
