@@ -177,21 +177,17 @@ const with_field = <F extends FilterField>(
 // ============================================================================
 
 describe("chain button target rotation", () => {
-  // Known bug #106: a stored index below 0 or not whole reads past the list,
-  // so the press gives null while targets exist. It owns every case whose
-  // start is negative or not an integer.
-  const NEGATIVE_OR_FRACTION = {
-    issue: "https://github.com/xentac/FFScouter/issues/106",
-    example: [{ start: -1, targets: targets_of(1) }] as [RotationCase],
-    applies: ({ start }: RotationCase) => start < 0 || !Number.isInteger(start),
-  };
-
   // Rule: while the cache holds targets, a press gives one of them, for any
   // stored index. Source: get_random_chain_target returns null only for an
   // empty cache, and get_next_target_index reads an index past the list as 0
   // (`val < maxLen ? val : 0`). The ffconfig getters check types, not ranges.
-  prop_with_known_bugs([rotation_case_arb], [NEGATIVE_OR_FRACTION], {
-    examples: [[{ start: 3, targets: targets_of(2) }]],
+  // The negative and fractional examples are #106.
+  test.prop([rotation_case_arb], {
+    examples: [
+      [{ start: 3, targets: targets_of(2) }],
+      [{ start: -1, targets: targets_of(1) }],
+      [{ start: 0.5, targets: targets_of(2) }],
+    ],
   })("a press gives a cached target for any stored index", (c) => {
     store_rotation(c);
     const got = get_random_chain_target();
@@ -214,12 +210,14 @@ describe("chain button target rotation", () => {
   // rotation then repeats with the list length as its period. Source: the
   // ticket lead for #86 and get_next_target_index, which moves to the next
   // index and wraps to 0 at the end of the list.
-  prop_with_known_bugs([rotation_case_arb], [NEGATIVE_OR_FRACTION, PAST_END], {
+  prop_with_known_bugs([rotation_case_arb], [PAST_END], {
     // Start on the last target of a short list: an off-by-one at the wrap
-    // shows here at once.
+    // shows here at once. The negative and fractional starts are #106.
     examples: [
       [{ start: 1, targets: targets_of(2) }],
       [{ start: 2, targets: targets_of(3) }],
+      [{ start: -1, targets: targets_of(2) }],
+      [{ start: 0.5, targets: targets_of(3) }],
     ],
   })("one press per target visits every target, then repeats", (c) => {
     store_rotation(c);

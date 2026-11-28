@@ -92,8 +92,15 @@ export async function update_ff_targets(force = false): Promise<void> {
   }
 }
 
-export function get_next_target_index(maxLen: number): number {
+// The stored index of the next target. The getter checks only that it is a
+// number, so an index below 0 or not whole reads as 0, its default.
+function stored_target_index(): number {
   const val = ffconfig.chain_target_index;
+  return Number.isInteger(val) && val >= 0 ? val : 0;
+}
+
+export function get_next_target_index(maxLen: number): number {
+  const val = stored_target_index();
   let nextVal = val + 1;
   if (nextVal >= maxLen) {
     nextVal = 0;
@@ -126,7 +133,7 @@ export function update_anchor_attributes(anchor: HTMLAnchorElement) {
     return;
   }
 
-  const idx = ffconfig.chain_target_index;
+  const idx = stored_target_index();
   const currentTarget = cached.targets[idx < cached.targets.length ? idx : 0];
   if (!currentTarget) {
     anchor.href = "#";

@@ -86,6 +86,25 @@ test("get_random_chain_target retrieves targets sequentially", () => {
   expect(get_random_chain_target()?.player_id).toBe(111);
 });
 
+test("a negative or fractional stored index reads as 0 (#106)", () => {
+  ffconfig.chain_targets = {
+    targets: [
+      { player_id: 111, name: "T1" },
+      { player_id: 222, name: "T2" },
+    ] as any[],
+    expiry: Date.now() + 100000,
+    filters: get_active_filters(),
+  };
+
+  ffconfig.chain_target_index = -1;
+  expect(get_random_chain_target()?.player_id).toBe(111);
+  expect(get_random_chain_target()?.player_id).toBe(222);
+
+  ffconfig.chain_target_index = 0.5;
+  expect(get_random_chain_target()?.player_id).toBe(111);
+  expect(get_random_chain_target()?.player_id).toBe(222);
+});
+
 test("update_ff_targets queries API and resets index on success", async () => {
   ffconfig.key = "test-api-key";
   const mockResponse = {
