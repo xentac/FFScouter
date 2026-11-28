@@ -293,6 +293,15 @@ test("api_error_message prefers the API's error text over the wrapper message", 
   expect(api_error_message("weird")).toEqual("weird");
 });
 
+test("api_error_message and classify_board_error do not throw for a value String() cannot convert", () => {
+  expect(api_error_message({ toString: [] })).toEqual("Unknown error");
+  expect(api_error_message(Object.create(null))).toEqual("Unknown error");
+  expect(classify_board_error({ toString: false })).toEqual({
+    phase: "error",
+    message: "Unknown error",
+  });
+});
+
 test("ff_ids_to_load covers player targets and only expanded factions' members", () => {
   const targets = [
     player(),

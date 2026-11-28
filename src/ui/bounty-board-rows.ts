@@ -310,7 +310,12 @@ export function api_error_message(err: unknown): string {
   if (err instanceof Error) {
     return err.message;
   }
-  return String(err);
+  try {
+    return String(err);
+  } catch {
+    // For example an object whose toString and valueOf are not functions.
+    return "Unknown error";
+  }
 }
 
 export type BoardErrorPhase =

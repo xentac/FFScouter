@@ -16,7 +16,6 @@ import { format_suffix_number, parse_suffix_number } from "@utils/strings";
 import type { FFData, PlayerId, TornTimestampSec } from "@utils/types";
 import { ff_data_arb } from "@utils/types.arbitraries";
 import { expect } from "vitest";
-import { prop_with_known_bugs } from "../tests/known-bugs";
 import {
   api_error_message,
   type BoardRowModel,
@@ -717,30 +716,21 @@ const thrown_arb: fc.Arbitrary<unknown> = fc.oneof(
   fc.anything(),
 );
 
-// Known bug https://github.com/xentac/FFScouter/issues/87: it owns a thrown
-// value that is not an Error and that String() cannot convert, for example
-// an object whose toString is not a function.
-const unconvertible = (err: unknown): boolean => {
-  if (err instanceof Error) return false;
-  try {
-    String(err);
-    return false;
-  } catch {
-    return true;
-  }
-};
-const BUG_87 = {
-  issue: "https://github.com/xentac/FFScouter/issues/87",
-  example: [{ toString: [] }] as [unknown],
-  applies: unconvertible,
-};
+// Values that String() cannot convert: an object whose toString and
+// valueOf are not functions. Regression for
+// https://github.com/xentac/FFScouter/issues/87.
+const UNCONVERTIBLE_EXAMPLES: [unknown][] = [
+  [{ toString: [] }],
+  [{ toString: false }],
+  [Object.create(null)],
+];
 
 // Rule: a toast reads the API's own error text when the error carries one,
 // and otherwise the error's message, or the thrown value as text. The
 // message is always a string, and reading it never throws. Source: the
 // comment on api_error_message. The thrown value is unknown, so the function
 // must be total.
-prop_with_known_bugs<[unknown]>([thrown_arb], [BUG_87])(
+test.prop([thrown_arb], { examples: UNCONVERTIBLE_EXAMPLES })(
   "an error message is the API's own text when there is one, and always a string",
   (err) => {
     const message = api_error_message(err);
@@ -758,7 +748,7 @@ prop_with_known_bugs<[unknown]>([thrown_arb], [BUG_87])(
 // Any other error is an error phase with the toast text of
 // api_error_message. Source: Bounty Policy Consent in CONTEXT.md and the
 // codes in classify_board_error.
-prop_with_known_bugs<[unknown]>([thrown_arb], [BUG_87])(
+test.prop([thrown_arb], { examples: UNCONVERTIBLE_EXAMPLES })(
   "a board error maps to consent, a key state, or an error with its message",
   (err) => {
     const phase = classify_board_error(err);
