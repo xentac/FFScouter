@@ -10,7 +10,6 @@ import { fc, test } from "@fast-check/vitest";
 import { OUT_SOON_THRESHOLD_SECONDS } from "@ui/faction-filter-box";
 import { FactionsColDisplay } from "@utils/ffconfig";
 import { afterEach, beforeEach, expect } from "vitest";
-import { type KnownBug, prop_with_known_bugs } from "../../tests/known-bugs";
 import {
   apply_filters_and_sort,
   is_applying,
@@ -371,30 +370,8 @@ function sort_text(row: RowSpec, filters: Filters): string | null {
 }
 
 // ============================================================================
-// Known bugs
+// Pinned examples
 // ============================================================================
-
-type ListCase = [ListSpec, Filters];
-
-// The bug owns the lists that sort while one row's sort value is not empty
-// and is not a number.
-const NAN_SORT_ISSUE = "https://github.com/xentac/FFScouter/issues/97";
-
-function has_nan_sort_value(spec: ListSpec, filters: Filters): boolean {
-  if (filters.sortBy === "none") return false;
-  return rows_of(spec).some((row) => {
-    const text = sort_text(row, filters);
-    return !!text && Number.isNaN(Number.parseFloat(text));
-  });
-}
-
-function nan_sort_bug(example: ListCase): KnownBug<ListCase> {
-  return {
-    issue: NAN_SORT_ISSUE,
-    example,
-    applies: has_nan_sort_value,
-  };
-}
 
 const FF_ASC: Filters = {
   sortBy: "ff-asc",
@@ -510,11 +487,10 @@ test.prop([list_arb])("the resolved row container holds every row", (spec) => {
 // Torn's own reorder by war score must not reshuffle rows.
 // Source: CONTEXT.md "Native Reorder": "Rows tied on the sort value are
 // ordered by player ID so a Native Reorder can't reshuffle them".
-// Known bug: a non-numeric sort value (see nan_sort_bug).
-prop_with_known_bugs(
-  [list_arb, sorting_filters_arb],
-  [
-    nan_sort_bug([
+// Example: a non-numeric sort value (#97).
+test.prop([list_arb, sorting_filters_arb], {
+  examples: [
+    [
       simple_list([
         simple_row(1, "1", 0),
         simple_row(4, "", 0),
@@ -522,31 +498,34 @@ prop_with_known_bugs(
         simple_row(3, "NaN", -1),
       ]),
       FF_ASC,
-    ]),
+    ],
   ],
-)("the sorted order does not depend on the starting order", (spec, filters) => {
-  const rows = rows_of(spec);
-  const a = build_list(spec, rows);
-  const shuffled = [...rows].sort((x, y) => x.shuffle_key - y.shuffle_key);
-  const b = build_list(spec, shuffled);
+})(
+  "the sorted order does not depend on the starting order",
+  (spec, filters) => {
+    const rows = rows_of(spec);
+    const a = build_list(spec, rows);
+    const shuffled = [...rows].sort((x, y) => x.shuffle_key - y.shuffle_key);
+    const b = build_list(spec, shuffled);
 
-  apply_filters_and_sort(a.list, filters);
-  apply_filters_and_sort(b.list, filters);
+    apply_filters_and_sort(a.list, filters);
+    apply_filters_and_sort(b.list, filters);
 
-  expect(order_of(b)).toEqual(order_of(a));
-});
+    expect(order_of(b)).toEqual(order_of(a));
+  },
+);
 
 // Rule: rows with values are in the direction of the Sort State, and rows
 // with equal values, or with no value at all, are in player-ID order.
+// A value that is not a finite number (e.g. "NaN") counts as no value.
 // Precondition: the rule does not say where rows with no value go relative
 // to rows with a value, so only pairs of the same kind are checked.
 // Source: CONTEXT.md "Sort State" and "Native Reorder", and the engine's
 // comment "Ties are broken by player ID".
-// Known bug: a non-numeric sort value (see nan_sort_bug).
-prop_with_known_bugs(
-  [list_arb, sorting_filters_arb],
-  [
-    nan_sort_bug([
+// Example: a non-numeric sort value (#97).
+test.prop([list_arb, sorting_filters_arb], {
+  examples: [
+    [
       simple_list([
         simple_row(1, null),
         simple_row(2, "1"),
@@ -557,9 +536,9 @@ prop_with_known_bugs(
         simple_row(7, null),
       ]),
       FF_ASC,
-    ]),
+    ],
   ],
-)(
+})(
   "rows are in sort direction, with ties in player-ID order",
   (spec, filters) => {
     const rows = rows_of(spec);
@@ -569,17 +548,13 @@ prop_with_known_bugs(
     const by_id = row_spec_by_dom_id(rows);
     const sorted = order_of(b).map((id) => by_id.get(id) as RowSpec);
     const keyed = sorted.map((row) => {
-      const text = sort_text(row, filters);
-      return { id: row.id, value: text ? Number.parseFloat(text) : null };
+      const value = Number.parseFloat(sort_text(row, filters) ?? "");
+      return { id: row.id, value: Number.isFinite(value) ? value : null };
     });
     for (let i = 0; i < keyed.length; i++) {
       for (let j = i + 1; j < keyed.length; j++) {
         const x = keyed[i] as { id: number; value: number | null };
         const y = keyed[j] as { id: number; value: number | null };
-        // A value that is not a number is neither kind: the rule says
-        // nothing about where it goes. The known bug is about the rows
-        // around it.
-        if (Number.isNaN(x.value) || Number.isNaN(y.value)) continue;
         if (x.value === null && y.value === null) {
           expect(x.id).toBeLessThan(y.id);
         } else if (x.value !== null && y.value !== null) {
@@ -602,11 +577,10 @@ prop_with_known_bugs(
 // Source: the engine's comment "a re-sort triggered by our own reorder ...
 // makes no further mutations and can't loop", and the re-entrancy guard
 // comment on isApplying.
-// Known bug: a non-numeric sort value (see nan_sort_bug).
-prop_with_known_bugs(
-  [list_arb, filters_arb],
-  [
-    nan_sort_bug([
+// Example: a non-numeric sort value (#97).
+test.prop([list_arb, filters_arb], {
+  examples: [
+    [
       simple_list([
         simple_row(1, "1.5"),
         simple_row(2, "1"),
@@ -614,9 +588,9 @@ prop_with_known_bugs(
         simple_row(4, "1"),
       ]),
       FF_ASC,
-    ]),
+    ],
   ],
-)("a second call with the same filters changes nothing", (spec, filters) => {
+})("a second call with the same filters changes nothing", (spec, filters) => {
   const b = build_list(spec, rows_of(spec));
   apply_filters_and_sort(b.list, filters);
   expect(is_applying(b.list)).toBe(false);

@@ -973,3 +973,27 @@ test("apply_filters_and_sort makes no childList mutations when rows are already 
 
   expect(records).toEqual([]);
 });
+
+test("apply_filters_and_sort sorts a non-numeric sort value like a missing one", () => {
+  // data-ff-value="NaN" (String(NaN)) ties with the rows that have no value,
+  // so the order does not depend on the starting order and a second call
+  // makes no change.
+  const rows = [
+    { id: 1, ff: 1.5 },
+    { id: 4, ff: null },
+    { id: 2, ff: 1 },
+    { id: 3, ff: Number.NaN },
+    { id: 5, ff: 1 },
+  ];
+  const expected = ["p1", "p2", "p5", "p3", "p4"];
+
+  const list = make_war_list(rows);
+  apply_filters_and_sort(list, SORT_FILTERS);
+  expect(row_order(list)).toEqual(expected);
+  expect(apply_filters_and_sort(list, SORT_FILTERS)).toBe(false);
+
+  document.body.innerHTML = "";
+  const reversed = make_war_list([...rows].reverse());
+  apply_filters_and_sort(reversed, SORT_FILTERS);
+  expect(row_order(reversed)).toEqual(expected);
+});

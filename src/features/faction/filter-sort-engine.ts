@@ -283,9 +283,12 @@ export function apply_filters_and_sort(
       );
       const domOrder = [...rows];
       rows.sort((a, b) => {
+        // A value that is missing or is not a finite number (e.g. "NaN")
+        // sorts as -1, so the comparator stays a total order.
         const getVal = (row: HTMLElement) => {
           const dataVal = row.dataset[valKey];
-          return dataVal ? Number.parseFloat(dataVal) : -1;
+          const value = dataVal ? Number.parseFloat(dataVal) : Number.NaN;
+          return Number.isFinite(value) ? value : -1;
         };
 
         const valA = getVal(a);
