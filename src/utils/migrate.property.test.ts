@@ -4,7 +4,6 @@
 // wrote, so it must accept any v2 content and keep any v3 setting.
 import { fc, test } from "@fast-check/vitest";
 import { beforeEach, describe, expect, vi } from "vitest";
-import { prop_with_known_bugs } from "../tests/known-bugs";
 import {
   ChainLinkType,
   ChainTabType,
@@ -238,14 +237,6 @@ const VALID_V3: Record<(typeof V3_SETTINGS)[number], (v: unknown) => boolean> =
       ),
   };
 
-// Whether the v2 chain FF target text reads as a number that is not finite.
-function has_non_finite_target(v2: Record<string, string | undefined>) {
-  const text = v2[`${V2_PREFIX}chain-ff-target`];
-  if (text === undefined) return false;
-  const n = Number.parseFloat(text);
-  return !Number.isNaN(n) && !Number.isFinite(n);
-}
-
 // What FFConfig reads for each migrated setting. Only the settings that the
 // migration covers.
 function read_settings() {
@@ -371,30 +362,24 @@ describe("run_migration properties", () => {
   // Rule: each v3 value that the migration writes is valid for its
   // setting: an enum member, a boolean, a finite number, a non-empty key,
   // or a filter state with a sortBy. The migration drops a v2 value that is
-  // not valid. Source: the valid lists that migrate_string takes, the NaN
+  // not valid. Source: the valid lists that migrate_string takes, the finite
   // check in migrate_float, the typeof checks for the ranges, and the
   // FFConfig getter types.
-  // Known bug #96: chain-ff-target text such as "Infinity"
-  // migrates as a stored null.
-  prop_with_known_bugs<[AnyStorage]>(
-    [any_storage_arb],
-    [
-      {
-        issue: "https://github.com/xentac/FFScouter/issues/96",
-        example: [
-          {
-            other: {},
-            v3: {},
-            v2: { [`${V2_PREFIX}chain-ff-target`]: "Infinity" },
-          } as AnyStorage,
-        ],
-        // Owns v2 chain-ff-target text that parseFloat reads as +-Infinity.
-        applies: (storage) => has_non_finite_target(storage.v2),
-      },
+  // #96 was fixed: chain-ff-target text such as "Infinity" once migrated
+  // as a stored null. Its example is pinned.
+  test.prop([any_storage_arb], {
+    examples: [
+      [
+        {
+          other: {},
+          v3: {},
+          v2: { [`${V2_PREFIX}chain-ff-target`]: "Infinity" },
+        } as AnyStorage,
+      ],
     ],
-  )("each v3 value that run_migration writes is valid", (storage) => {
-    // The strict known-bug test runs this predicate more than once with no
-    // beforeEach between the calls, so the predicate clears storage itself.
+  })("each v3 value that run_migration writes is valid", (storage) => {
+    // fast-check runs this predicate many times with no beforeEach between
+    // the calls, so the predicate clears storage itself.
     localStorage.clear();
     write_storage(storage);
     const before = snapshot();

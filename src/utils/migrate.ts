@@ -38,7 +38,9 @@ function migrate_float(old_key: string, new_key: string): void {
   const v = v2_get(old_key);
   if (v !== null) {
     const n = Number.parseFloat(v);
-    if (!Number.isNaN(n)) v3_set(new_key, n);
+    // JSON writes Infinity and NaN as null, so only a finite number is
+    // valid (#96).
+    if (Number.isFinite(n)) v3_set(new_key, n);
   }
 }
 

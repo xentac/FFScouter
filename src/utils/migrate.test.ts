@@ -70,6 +70,15 @@ describe("run_migration", () => {
     expect(v3_read("chain_ff_target")).toBe(3.5);
   });
 
+  test("skips a chain-ff-target that is not a finite number (#96)", () => {
+    for (const text of ["Infinity", "-Infinity", "1e999", "abc"]) {
+      localStorage.clear();
+      v2_set("chain-ff-target", text);
+      run_migration();
+      expect(localStorage.getItem(`${V3}chain_ff_target`), text).toBeNull();
+    }
+  });
+
   test("migrates FF ranges from JSON blob", () => {
     localStorage.setItem(
       "ffscouterv2-ranges",
