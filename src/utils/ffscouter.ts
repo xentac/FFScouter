@@ -16,9 +16,17 @@ import type {
   FFData,
   PlayerFlightsResponse,
   PlayerId,
+  Timestamp,
 } from "./types";
 
 const log = logger.child("api");
+
+export type FFScouterOptions = {
+  // The browser clock. Every read of the time in the class goes through it.
+  now?: () => Timestamp;
+  // Sends one batch of estimate requests to the FFScouter API.
+  query?: typeof query_stats;
+};
 
 export const DB_NAME = "FFSV3-cache";
 
@@ -109,8 +117,20 @@ export class FFScouter {
   private api_timer: ReturnType<typeof setTimeout> | null = null;
   private api_attempts = 5;
 
-  constructor(config: FFConfig, cache?: FFCache) {
+  private now: () => Timestamp;
+  private query: typeof query_stats;
+
+  constructor(
+    config: FFConfig,
+    cache?: FFCache,
+    options: FFScouterOptions = {},
+  ) {
     this.config = config;
+    // Read Date.now at each call, so a test that stubs Date.now controls it.
+    this.now = options.now ?? (() => Date.now());
+    // Read query_stats at each call too, so a module mock of the API that
+    // leaves it out fails only when a test sends a batch.
+    this.query = options.query ?? ((key, ids) => query_stats(key, ids));
 
     if (cache) {
       this.cache = cache;
@@ -168,7 +188,7 @@ export class FFScouter {
     result: PlayerFlightsResponse,
   ): number => {
     if (result.current) {
-      const now = Date.now();
+      const now = this.now();
       const latest_arrival_time_ms = result.current.latest_arrival_time * 1000;
       const time_remaining = latest_arrival_time_ms - now;
       if (time_remaining > 0) {
@@ -224,7 +244,7 @@ export class FFScouter {
 
     if (
       this.last_limits &&
-      this.last_limits.reset_time > new Date() &&
+      this.last_limits.reset_time.getTime() > this.now() &&
       this.last_limits.remaining <= GLOBAL_BUDGET_RESERVE
     ) {
       log.warn(
@@ -270,7 +290,7 @@ export class FFScouter {
         }
       } else {
         log.debug(`Start rechecking cycle for player ${player_id}`);
-        const now = Date.now();
+        const now = this.now();
         const next_retry_at = now + RECHECK_RETRY_DELAY;
         const existing_recheck_until = this.flight_recheck_until.get(player_id);
         const recheck_until =
@@ -342,7 +362,7 @@ export class FFScouter {
     if (cached) {
       log.debug(`Flight cache hit for player ${player_id}`);
       if (cached.rechecking) {
-        const now = Date.now();
+        const now = this.now();
         // If we exceeded the rechecking window, finalize as no-flight
         if (cached.recheck_until && now >= cached.recheck_until) {
           log.debug(
@@ -509,7 +529,7 @@ export class FFScouter {
     let results: FFApiQueryResponse;
     try {
       log.debug(`Calling query_stats with key=*** ids=[${ids}]`);
-      results = await query_stats(this.config.key, ids);
+      results = await this.query(this.config.key, ids);
     } catch (err) {
       log.error("Received error response querying ffscouter api:", err);
       for (const id of ids) {
@@ -568,16 +588,16 @@ export class FFScouter {
   calculate_next_api_run = (limits: FFApiRateLimits): number => {
     // If we have no more requests, wait till the limit resets
     if (limits.remaining <= 0) {
-      return limits.reset_time.getTime() - Date.now();
+      return limits.reset_time.getTime() - this.now();
       // If we've passed the reset time
-    } else if (limits.reset_time < new Date()) {
+    } else if (limits.reset_time.getTime() < this.now()) {
       return this.api_initial_delay;
     }
     // If we are in our first 25% of requests, let them spam quickly
     else if (limits.rate_limit * 0.75 < limits.remaining) {
       return this.api_default_delay;
     } else {
-      const ms_left = limits.reset_time.getTime() - Date.now();
+      const ms_left = limits.reset_time.getTime() - this.now();
       return ms_left / limits.remaining;
     }
   };
