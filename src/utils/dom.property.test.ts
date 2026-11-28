@@ -4,7 +4,6 @@
 // any time, so each parser must give a valid value or null for any input.
 import { fc, test } from "@fast-check/vitest";
 import { afterAll, afterEach, beforeAll, describe, expect, vi } from "vitest";
-import { prop_with_known_bugs } from "../tests/known-bugs";
 import {
   detect_sort_icon_classes,
   extract_id_from_url,
@@ -131,17 +130,6 @@ const url_arb = fc.oneof(
   { weight: 1, arbitrary: fc.string() },
 );
 
-// The first non-empty ID parameter that extract_id_from_url reads: XID, then
-// user2ID. Used only to say which inputs a known bug owns.
-function first_id_value(url: string): string | null {
-  const search = new URL(url).searchParams;
-  for (const name of ["XID", "user2ID"]) {
-    const v = search.get(name);
-    if (v) return v;
-  }
-  return null;
-}
-
 // ============================================================================
 // extract_id_from_url and get_attack_url
 // ============================================================================
@@ -150,28 +138,11 @@ describe("extract_id_from_url", () => {
   // Rule: for any text, extract_id_from_url gives a positive integer or
   // null, and never throws. Source: the PlayerId | null return type, and the
   // ticket rule that page parsers are total.
-  prop_with_known_bugs(
-    [url_arb],
-    [
-      {
-        // Owns: an absolute URL whose first non-empty XID or user2ID value
-        // does not start with a positive integer, such as "abc", "0", or
-        // "-1". Number.parseInt gives NaN, 0, or a negative number for it.
-        issue: "https://github.com/xentac/FFScouter/issues/100",
-        example: ["https://www.torn.com/profiles.php?XID=0"],
-        applies: (url) => {
-          if (!URL.canParse(url)) return false;
-          const v = first_id_value(url);
-          if (v === null) return false;
-          const n = Number.parseInt(v, 10);
-          return !(Number.isSafeInteger(n) && n > 0);
-        },
-      },
-    ],
-    // Fixed bugs, pinned so they do not come back. #99: "" is not an
-    // absolute URL, and new URL threw on it.
-    { examples: [[""]] },
-  )("any text gives a positive integer or null", (url) => {
+  // Fixed bugs, pinned so they do not come back. #99: "" is not an absolute
+  // URL, and new URL threw on it. #100: XID=0 gave 0, not null.
+  test.prop([url_arb], {
+    examples: [[""], ["https://www.torn.com/profiles.php?XID=0"]],
+  })("any text gives a positive integer or null", (url) => {
     expect(is_player_id_or_null(extract_id_from_url(url))).toBe(true);
   });
 

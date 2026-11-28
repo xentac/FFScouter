@@ -114,6 +114,18 @@ test("extract_id_from_url returns null for text that is not an absolute URL", ()
   expect(extract_id_from_url("not a url")).toBeNull();
 });
 
+test("extract_id_from_url skips an ID parameter that is not a positive integer", () => {
+  const base = "https://www.torn.com/profiles.php";
+  expect(extract_id_from_url(`${base}?XID=0`)).toBeNull();
+  expect(extract_id_from_url(`${base}?XID=-1`)).toBeNull();
+  expect(extract_id_from_url(`${base}?XID=a`)).toBeNull();
+  expect(extract_id_from_url(`${base}?XID=99999999999999999999`)).toBeNull();
+  // The next ID parameter counts when the first one does not.
+  expect(extract_id_from_url(`${base}?XID=0&user2ID=5`)).toBe(5);
+  // parseInt reads a prefix. This leniency is kept for now (see #100).
+  expect(extract_id_from_url(`${base}?XID=12abc`)).toBe(12);
+});
+
 test("get_activity_status parses online/idle/offline from canonical Torn markup fixtures", () => {
   const cases: [string, "online" | "idle" | "offline"][] = [
     [warRowOffline, "offline"],
