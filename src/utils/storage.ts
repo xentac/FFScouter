@@ -69,20 +69,29 @@ export class Storage {
         return null;
       }
 
-      let item: { value: T; expiration: number | null } | null;
+      let parsed: unknown;
       try {
-        item = JSON.parse(itemStr);
+        parsed = JSON.parse(itemStr);
       } catch {
-        item = null;
+        parsed = undefined;
       }
 
-      if (!item) {
+      // A stored item is the object that set writes. Text that is not JSON,
+      // and JSON that is not an object (such as `5`, `"x"`, or `[]`), are
+      // both invalid (#93).
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        Array.isArray(parsed)
+      ) {
         log.warn(`Key '${key}' has invalid JSON in it.`);
 
         this.remove(key);
 
         return null;
       }
+
+      const item = parsed as { value?: T; expiration?: number | null };
 
       if (item.expiration && Date.now() > item.expiration) {
         this.remove(key);
@@ -92,7 +101,9 @@ export class Storage {
         return null;
       }
 
-      return item.value as T;
+      // An item with no `value` field reads as null. A stored null stays
+      // null.
+      return item.value === undefined ? null : item.value;
     } catch (error) {
       log.error(`Error retrieving item '${key}':`, error);
       return null;

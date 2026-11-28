@@ -31,14 +31,6 @@ function is_item(parsed: unknown): parsed is { value: unknown } {
   );
 }
 
-function parse_or_undefined(raw: string): unknown {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
-}
-
 // What a value reads back as: localStorage holds JSON text, so -0 reads
 // back as 0, for example.
 function through_json(value: unknown): unknown {
@@ -113,33 +105,17 @@ describe("Storage properties", () => {
   // Rule: get returns the stored value or null, and never throws, for any
   // raw text. Source: the return type `T | null` and the JSDoc of
   // Storage.get ("The stored value, or null if not found or expired").
-  // Known bug #93: raw text that is truthy JSON but not an
-  // item, such as `5`, `"x"`, `[]`, or `{}`, reads as undefined.
-  prop_with_known_bugs(
-    [key_arb, raw_text_arb],
-    [
-      {
-        issue: "https://github.com/xentac/FFScouter/issues/93",
-        example: ["", "5"],
-        // Owns raw text that parses to truthy JSON that is not an object
-        // with a `value` field. Falsy JSON (0, false, "", null) already
-        // reads as null, so the bug does not own it.
-        applies: (_key, raw) => {
-          const parsed = parse_or_undefined(raw);
-          return Boolean(parsed) && !is_item(parsed);
-        },
-      },
+  // #93 was fixed: truthy JSON that is not an item, such as `5`, once read
+  // as undefined. Its example is pinned below. Falsy JSON is pinned too, so
+  // a change to the "invalid JSON" test fails at 25 runs.
+  test.prop([key_arb, raw_text_arb], {
+    examples: [
+      ["", "5"],
+      ["", "0"],
+      ["", "false"],
+      ["", '""'],
     ],
-    // Falsy JSON reads as null today. Pin it, so a change to the "invalid
-    // JSON" test fails at 25 runs.
-    {
-      examples: [
-        ["", "0"],
-        ["", "false"],
-        ["", '""'],
-      ],
-    },
-  )("get returns null or the stored value for any raw text", (key, raw) => {
+  })("get returns null or the stored value for any raw text", (key, raw) => {
     localStorage.setItem(PREFIX + key, raw);
     const got = new Storage(PREFIX).get(key);
     if (got === null) return;

@@ -50,6 +50,36 @@ test("Storage handles invalid JSON gracefully", () => {
   );
 });
 
+test("Storage treats JSON that is not a stored item as invalid (#93)", () => {
+  const store = new Storage("test-prefix.");
+  const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+  for (const raw of ["5", '"x"', "true", "[]", "[1]"]) {
+    localStorage.setItem("test-prefix.notitem", raw);
+    expect(store.get("notitem")).toBeNull();
+    expect(localStorage.getItem("test-prefix.notitem")).toBeNull();
+  }
+  expect(warnSpy).toHaveBeenCalledWith(
+    expect.stringContaining("[FFSV2:storage] - [WARN]: "),
+    expect.any(String),
+    "Key 'notitem' has invalid JSON in it.",
+  );
+});
+
+test("Storage reads an item with no value field as null (#93)", () => {
+  const store = new Storage("test-prefix.");
+  localStorage.setItem("test-prefix.novalue", '{"expiration":null}');
+  expect(store.get("novalue")).toBeNull();
+  localStorage.setItem("test-prefix.empty", "{}");
+  expect(store.get("empty")).toBeNull();
+});
+
+test("Storage reads back a stored null as null", () => {
+  const store = new Storage("test-prefix.");
+  store.set("nullval", null);
+  expect(store.get("nullval")).toBeNull();
+});
+
 test("Storage supports expiration", () => {
   const store = new Storage("test-prefix.");
 
