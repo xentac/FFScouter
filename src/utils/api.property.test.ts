@@ -358,8 +358,8 @@ type NameCase = "lower" | "title" | "upper";
 
 // The letter case of the rate-limit header names. GM_xmlhttpRequest gives
 // lowercase names from the browser. Another transport, such as Torn PDA's
-// http handler, can pass the server's case through. Mostly lowercase, so
-// the known case bug owns a small share of the inputs.
+// http handler, can pass the server's case through. Mostly lowercase, as
+// a browser gives.
 const name_case_arb: fc.Arbitrary<NameCase> = fc.oneof(
   { weight: 12, arbitrary: fc.constant("lower" as const) },
   { weight: 1, arbitrary: fc.constant("title" as const) },
@@ -510,10 +510,6 @@ function odd_headers_of({ limits, odd }: OddLimits): string {
 
 const call_name_arb = fc.constantFrom(...CALL_NAMES);
 
-// Known bug: rate-limit header names are matched case-sensitively. It owns
-// every input whose rate-limit header names are not all lowercase.
-const HEADER_CASE_BUG = "https://github.com/xentac/FFScouter/issues/90";
-
 // Known bug: a rate-limit header value that is not a number gives NaN or
 // Infinity counts, or an invalid reset time. It owns every input with a
 // value that does not start with a whole number of at most 12 digits. 12
@@ -530,20 +526,16 @@ describe("rate-limit header properties", () => {
   // x-ratelimit-* header names in parse_limit_headers. RFC 9110 section
   // 5.1 makes header names case-insensitive, and section 5.6.3 allows
   // optional white space.
-  prop_with_known_bugs<[CallName, LimitsInput, HeaderStyle]>(
-    [call_name_arb, limits_arb, header_style_arb],
-    [
-      {
-        issue: HEADER_CASE_BUG,
-        example: [
-          "check_key",
-          { reset: 1_768_192_440, limit: 120, remaining: 118 },
-          { ...LOWERCASE_STYLE, name_case: "title" },
-        ],
-        applies: (_call, _limits, style) => style.name_case !== "lower",
-      },
+  test.prop([call_name_arb, limits_arb, header_style_arb], {
+    examples: [
+      // Regression for https://github.com/xentac/FFScouter/issues/90.
+      [
+        "check_key",
+        { reset: 1_768_192_440, limit: 120, remaining: 118 },
+        { ...LOWERCASE_STYLE, name_case: "title" },
+      ],
     ],
-  )(
+  })(
     "a call returns the limits that its rate-limit headers carry",
     async (call, limits, style) => {
       const outcome = await call_outcome(

@@ -302,6 +302,24 @@ x-ratelimit-remaining: 118\n",
   });
 });
 
+test.each([
+  "X-Ratelimit-Reset-Timestamp: 1768192440\n\
+X-Ratelimit-Limit: 120\n\
+X-Ratelimit-Remaining: 118\n",
+  "X-RATELIMIT-RESET-TIMESTAMP: 1768192440\r\n\
+ X-RATELIMIT-LIMIT : 120\r\n\
+X-RateLimit-Remaining\t: 118\r\n",
+])(
+  "check_key reads rate-limit header names in any case: %j",
+  async (headers) => {
+    const requester: typeof gmRequest = vi
+      .fn()
+      .mockResolvedValue(bounty_mock_response(200, { key: "k" }, headers));
+    const resp = await check_key("k", requester);
+    expect("limits" in resp && resp.limits).toEqual(PARSED_RATE_LIMITS);
+  },
+);
+
 test("check_key empty response", async () => {
   const empty: typeof gmRequest = vi.fn().mockResolvedValue(null);
   expect(await check_key("some-key", empty)).toEqual({

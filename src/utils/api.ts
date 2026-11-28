@@ -380,7 +380,8 @@ const parse_limit_headers = (
     if (!key || !value) {
       continue;
     }
-    headers.set(key, value.trim());
+    // HTTP field names are case-insensitive (RFC 9110 section 5.1).
+    headers.set(key.trim().toLowerCase(), value.trim());
   }
   const reset_time_str = headers.get("x-ratelimit-reset-timestamp");
   const remaining_str = headers.get("x-ratelimit-remaining");
