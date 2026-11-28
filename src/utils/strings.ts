@@ -495,7 +495,9 @@ export function ff_to_percent(d: FFDataComplete) {
   const max_ff = ffconfig.max_ff_range;
   const low_mid_percent = 33;
   const mid_high_percent = 66;
-  const ff_lower = Math.min(extract_ff(d), max_ff);
+  // FF starts at 1, so an FF below 1 sits at the left end, as in
+  // get_ff_arrow_colour (#89).
+  const ff_lower = Math.min(Math.max(extract_ff(d), 1), max_ff);
 
   let percent: number;
   if (ff_lower < low_ff) {
@@ -511,7 +513,7 @@ export function ff_to_percent(d: FFDataComplete) {
       mid_high_percent;
   }
 
-  return percent;
+  return Math.min(Math.max(percent, 0), 100);
 }
 
 export function format_timestamp(ts: TimestampSec) {

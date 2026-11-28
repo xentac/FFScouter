@@ -313,6 +313,30 @@ test("ff_to_percent computes expected percentage relative to configured ranges",
   expect(ff_to_percent(data(10.0))).toEqual(100);
 });
 
+test("ff_to_percent places an FF below 1 at the left end (#89)", () => {
+  const data = (ff: number): FFDataComplete => ff_only(ff);
+
+  // Default ranges 2, 4, 8: FF 0.5 once sat at -16.5.
+  expect(ff_to_percent(data(0.5))).toEqual(0);
+  expect(ff_to_percent(data(0))).toEqual(0);
+
+  const saved_low = ffconfig.low_ff_range;
+  try {
+    // Low range 1 once divided by zero.
+    ffconfig.low_ff_range = 1;
+    expect(ff_to_percent(data(0.5))).toEqual(33);
+
+    // Low range 0.5: FF 0.25 once sat at 49.5, right of FF 0.5 at 33.
+    ffconfig.low_ff_range = 0.5;
+    const at_quarter = ff_to_percent(data(0.25));
+    expect(at_quarter).toEqual(ff_to_percent(data(0.5)));
+    expect(at_quarter).toBeGreaterThanOrEqual(0);
+    expect(at_quarter).toBeLessThanOrEqual(100);
+  } finally {
+    ffconfig.low_ff_range = saved_low;
+  }
+});
+
 test("format_timestamp formats seconds timestamp correctly", () => {
   // Epoch: 1768192440 is 2026-01-12T04:34:00Z (but local timezone dependent)
   // Let's create a local Date and format it to check the implementation logic

@@ -4,7 +4,6 @@
 // for all of them.
 import { fc, test } from "@fast-check/vitest";
 import { beforeEach, describe, expect } from "vitest";
-import { prop_with_known_bugs } from "../tests/known-bugs";
 import {
   extract_bs_estimate_human,
   extract_ff,
@@ -294,10 +293,6 @@ const gauge_pair_arb = fc
 
 const DEFAULT_RANGES: FFRanges = { low: 2, high: 4, max: 8 };
 
-// Known bug: an FF below 1 falls outside the gauge, or out of order. It
-// owns every case whose (lower) FF is below 1, on any saved ranges.
-const FF_BELOW_ONE_ISSUE = "https://github.com/xentac/FFScouter/issues/89";
-
 describe("FF gauge position properties", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -308,17 +303,10 @@ describe("FF gauge position properties", () => {
   // comment in ff_to_percent ("The percent is 0-33% 33-66% 66%-100%"), and
   // [[Gauge Marker]] in CONTEXT.md, which places the marker on the gauge
   // track at this percent.
-  prop_with_known_bugs(
-    [gauge_case_arb],
-    [
-      {
-        issue: FF_BELOW_ONE_ISSUE,
-        // FF 0.5 on the default ranges sits at -16.5.
-        example: [gauge_case_of(DEFAULT_RANGES, 0.5)],
-        applies: (c) => c.ff < 1,
-      },
-    ],
-  )("the gauge position is a finite percent from 0 to 100", ({ percent }) => {
+  // #89 was fixed: FF 0.5 on the default ranges once sat at -16.5.
+  test.prop([gauge_case_arb], {
+    examples: [[gauge_case_of(DEFAULT_RANGES, 0.5)]],
+  })("the gauge position is a finite percent from 0 to 100", ({ percent }) => {
     expect(Number.isFinite(percent)).toBe(true);
     expect(percent).toBeGreaterThanOrEqual(0);
     expect(percent).toBeLessThanOrEqual(100);
@@ -327,22 +315,18 @@ describe("FF gauge position properties", () => {
   // Rule: a higher FF never sits left of a lower FF on the same gauge.
   // Source: [[Gauge Marker]] in CONTEXT.md (the marker shows the FF value at
   // its position), and the ascending sections in the ff_to_percent comment.
-  prop_with_known_bugs(
-    [gauge_pair_arb],
-    [
-      {
-        issue: FF_BELOW_ONE_ISSUE,
-        // Low range 0.5: FF 0.25 sits at 49.5, right of FF 0.5 at 33.
-        example: [
-          {
-            lower: gauge_case_of({ low: 0.5, high: 4, max: 8 }, 0.25),
-            higher: gauge_case_of({ low: 0.5, high: 4, max: 8 }, 0.5),
-          },
-        ],
-        applies: ({ lower }) => lower.ff < 1,
-      },
+  // #89 was fixed: with low range 0.5, FF 0.25 once sat at 49.5, right of
+  // FF 0.5 at 33.
+  test.prop([gauge_pair_arb], {
+    examples: [
+      [
+        {
+          lower: gauge_case_of({ low: 0.5, high: 4, max: 8 }, 0.25),
+          higher: gauge_case_of({ low: 0.5, high: 4, max: 8 }, 0.5),
+        },
+      ],
     ],
-  )("a higher FF never sits left of a lower FF", ({ lower, higher }) => {
+  })("a higher FF never sits left of a lower FF", ({ lower, higher }) => {
     expect(higher.percent).toBeGreaterThanOrEqual(lower.percent);
   });
 
@@ -352,8 +336,8 @@ describe("FF gauge position properties", () => {
   // Source: the comment in ff_to_percent, and [[Gauge Marker Settings]] in
   // CONTEXT.md (the FF Ranges position the marker on the gauge track).
   // Precondition: FF is 1 or more. The first section starts at FF 1, so the
-  // rule says nothing below it. The FF-below-1 bug has its own properties
-  // above.
+  // rule says nothing below it. The two properties above check an FF
+  // below 1 (#89).
   test.prop([gauge_case_arb], {
     examples: [[gauge_case_of(DEFAULT_RANGES, 1)]],
   })(
