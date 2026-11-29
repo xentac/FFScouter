@@ -687,7 +687,13 @@ async function run_model(
 // settles once the API answers and the timers run. Source: get, "Queue
 // request to get estimate from cache or api". Precondition: the pacing rule
 // skips an API call from a timer that was set before the limits arrived.
-test.prop([commands])(
+// Each input runs up to 40 commands at full size, with batches of 150 to
+// 260 ids, so one input takes about 8 ms. The run count is capped at 10000,
+// about 85 s, because 50000 passes the 600 s per-test limit of the deep run.
+const MODEL_MAX_RUNS = 10_000;
+test.prop([commands], {
+  numRuns: Math.min(fc.readConfigureGlobal().numRuns ?? 100, MODEL_MAX_RUNS),
+})(
   "every estimate request settles as the cache, the API, and the rate limits say",
   (cmds) => run_model(cmds, false),
 );

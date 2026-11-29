@@ -80,10 +80,11 @@ type Real = {
 
 // Waits for n macrotasks. The fake IndexedDB answers on macrotasks, so a
 // wait of a few ticks lets a caller start in the middle of another caller's
-// storage reads, request, or writes.
+// storage reads, request, or writes. setImmediate, not setTimeout(0): a zero
+// timeout waits about 1 ms, which made a 50000-run deep run pass its limit.
 async function macrotasks(n: number): Promise<void> {
   for (let i = 0; i < n; i++) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
 }
 
