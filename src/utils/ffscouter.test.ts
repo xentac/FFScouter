@@ -15,8 +15,17 @@ vi.mock(import("./api.js"), () => {
 });
 
 beforeEach(() => {
-  // Take control of time.
-  vi.useFakeTimers();
+  // Take control of time. setImmediate stays real: fake-indexeddb runs its
+  // work through it, so faking it stalls every FFCache call.
+  vi.useFakeTimers({
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+      "Date",
+    ],
+  });
   const date = new Date(2012, 1, 1, 0, 0, 0);
   vi.setSystemTime(date);
 

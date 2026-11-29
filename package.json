@@ -48,8 +48,5 @@
   },
   "peerDependencies": {
     "typescript": "^7.0.2"
-  },
-  "overrides": {
-    "fake-indexeddb": "4.0.2"
   }
 }
