@@ -40,13 +40,28 @@ export function find_bounty_match(
     if (target.disabled || !covers(target, player_id)) {
       continue;
     }
-    if (
-      !best ||
-      target.max_price_per_hit > best.max_price_per_hit ||
-      (target.max_price_per_hit === best.max_price_per_hit &&
-        target.target_faction_id == null)
-    ) {
+    if (!best) {
       best = target;
+      continue;
+    }
+    if (target.max_price_per_hit > best.max_price_per_hit) {
+      best = target;
+      continue;
+    }
+    if (target.max_price_per_hit === best.max_price_per_hit) {
+      const target_is_player = target.target_faction_id == null;
+      const best_is_player = best.target_faction_id == null;
+      if (target_is_player && !best_is_player) {
+        best = target;
+      } else if (target_is_player === best_is_player) {
+        if (target.total_remaining > best.total_remaining) {
+          best = target;
+        } else if (target.total_remaining === best.total_remaining) {
+          if ((target.first_activated_at ?? 0) < (best.first_activated_at ?? 0)) {
+            best = target;
+          }
+        }
+      }
     }
   }
   if (!best) {
