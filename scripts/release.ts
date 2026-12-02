@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { stdin as input, stdout as output } from "node:process";
 import readline from "node:readline/promises";
+import { beta_head_problem } from "./release-guard";
 
 const PRERELEASE_PATTERN = /^(\d+(?:\.\d+)*)-([a-zA-Z]+)(\d+)$/i;
 const DOTTED_PRERELEASE_PATTERN = /^(\d+(?:\.\d+)*)-([a-zA-Z]+)\.(\d+)$/i;
@@ -72,6 +73,16 @@ function runCmd(
     );
   }
   return result.stdout?.trim();
+}
+
+// Returns the full commit hash of a local branch, or null if it does not exist.
+function resolveCommit(branch: string): string | null {
+  const result = spawnSync(
+    "git",
+    ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`],
+    { stdio: "pipe", encoding: "utf-8" },
+  );
+  return result.status === 0 ? result.stdout.trim() : null;
 }
 
 function getAllTagsSorted(): string[] {
@@ -541,6 +552,19 @@ async function main() {
     }
 
     const edition = EDITIONS[editionKey];
+
+    // A beta tag must land on the current megamerge or on main, never on an
+    // obsolete commit that jj would make visible again on import.
+    if (editionKey === "beta") {
+      const problem = beta_head_problem(sourceCommit, {
+        beta: resolveCommit("beta"),
+        main: resolveCommit("main"),
+      });
+      if (problem) {
+        console.error(`\x1b[31mError: ${problem}\x1b[0m`);
+        process.exit(1);
+      }
+    }
 
     // Show status for this edition before prompting for version
     await showEditionStatus(editionKey, sourceCommit);

@@ -7,8 +7,61 @@ How features move from `feat/*` branches through beta releases into `main`. All 
 - `main` is the trunk. Each feature lives on its own `feat/<name>` bookmark: a linear stack of commits whose root is on `main`.
 - `beta` is the megamerge. A megamerge is a merge commit whose parents are `main` and the feature branches under test. It carries no changes of its own. The user decides which feature branches are parents. Read the current set with `jj log -r 'beta-'`.
 - The working copy (`@`) is an empty commit on top of `beta`. The dev build runs from it, so the user tests every feature together.
-- `main`, the `release-*` branches, and stable tags (`v3.4`) are never rewritten. Everything else is rewritten freely: `feat/*` branches, `beta`, and commits under beta tags (`v3.5-beta1`). A beta tag records what shipped, and the old commit stays in git through the tag.
-- The per-user jj repo configuration removes beta tags from `immutable_heads()`. If jj refuses to rewrite a commit because a beta tag points at it, that configuration is missing. Stop and tell the user. Do not pass `--ignore-immutable`.
+- `main`, the `release-*` branches, and stable tags (`v3.4`) are never rewritten. If `main` needs a fix, add a new commit. Do not squash into or amend a commit on `main`. Everything else is rewritten freely: `feat/*` branches, `beta`, and commits under beta tags (`v3.5-beta1`). A beta tag records what shipped, and the old commit stays in git through the tag.
+- The per-user jj repo configuration removes beta tags from `immutable_heads()`. If jj refuses to rewrite a commit because a beta tag points at it, that configuration is missing. Stop and tell the user. Do not pass `--ignore-immutable`. The section "Repo configuration" lists every setting.
+
+## Repo configuration
+
+This configuration is per user and is not in the repository. Run these commands once in each clone:
+
+```sh
+jj config set --repo 'revset-aliases."trunk()"' 'main@origin'
+jj config set --repo 'revset-aliases."immutable_heads()"' 'builtin_immutable_heads() ~ tags(glob:"v*-beta*")'
+jj config set --repo revsets.log 'present(@) | ancestors(immutable_heads().. ~ (::tags(glob:"v*-beta*") ~ ::(bookmarks() | remote_bookmarks() | @)), 2) | present(trunk())'
+```
+
+The `immutable_heads()` setting lets you rewrite feature commits that a beta tag contains. The `revsets.log` setting hides commits that only a beta tag reaches. It still shows branches that you fetched from another remote.
+
+Leave `git.fetch` unset. A plain `jj git fetch` then reads only from `origin`. The section "Review pull requests" sets up the other remotes.
+
+## Divergent changes
+
+A divergent change is one change ID with two or more visible commits. Hidden (obsolete) commits do not count. A beta tag on an old `beta` commit is hidden and harmless while nothing touches it. It becomes visible again in two cases:
+
+- jj imports a tag or a remote branch that points at it. A fetch from a fork that kept an old `beta` does this. So does a fresh clone.
+- You rewrite one of its ancestors. jj then rebases the tagged commit into a new visible copy. A hidden commit gets the same rebase.
+
+Never abandon, rebase, or squash a commit that is not an ancestor of a bookmark, `@`, or `trunk()`. If `jj log -r 'divergent()'` shows commits, stop and tell the user. Do not abandon commits one by one: each abandon rebases the tagged commit into a new copy.
+
+After the user agrees, remove a stale stack in one operation. In this example, `STALE` is the visible stale head, and `TAG` is a beta tag that points into the stale stack.
+
+1. Record the tag object, so that you can put back the same annotated tag:
+
+   ```sh
+   T=$(git rev-parse refs/tags/TAG)
+   ```
+
+2. Make the tagged commit visible. The tag delete is local. Do not push in this procedure.
+
+   ```sh
+   jj tag delete TAG
+   git update-ref refs/tags/TAG "$T"
+   jj git import
+   ```
+
+3. List the commits that only the stale stack reaches. Make sure that the list holds only stale copies:
+
+   ```sh
+   jj log -r '::(STALE | TAG) ~ ::(bookmarks() | remote_bookmarks() | @ | trunk())'
+   ```
+
+4. Abandon all of them in one command:
+
+   ```sh
+   jj abandon '::(STALE | TAG) ~ ::(bookmarks() | remote_bookmarks() | @ | trunk())'
+   ```
+
+5. Make sure that `jj log -r 'divergent()'` is empty, that `git rev-parse refs/tags/TAG` prints `$T`, and that `jj git push --dry-run --tracked` reports "Nothing changed". If a check fails, run `jj op restore` with the operation ID from before step 2.
 
 ## Keep `@` on top of the megamerge
 
@@ -67,6 +120,40 @@ If two feature branches conflict, jj puts the conflict in the `beta` merge, not 
 ## Release a beta
 
 The user runs `bun run release`. Before that, make sure that `@` is an empty child of `beta` and that `git --no-pager status` shows no changes. The script tags git `HEAD`, which is then the `beta` merge.
+
+To release a beta from `main`, for example after every feature merged into `main`, run `jj new main` first. Then git `HEAD` is `main`. The script accepts a beta release only from `beta` or `main`. Any other git `HEAD` stops it. A tag on any other commit can mark an obsolete commit, which jj then shows as divergent.
+
+## Review pull requests
+
+Pull requests come in through a `pr` remote. It points at the `origin` URL and fetches the head of every pull request, whoever opened it. It fetches no branches and no tags of forks. Set it up once:
+
+```sh
+jj git remote add pr git@github.com:xentac/FFScouter.git
+git config remote.pr.fetch '+refs/pull/*/head:refs/remotes/pr/*'
+jj config set --repo remotes.pr.fetch-tags '~*'
+```
+
+Fetch it by name. Pull request 37 then shows up as the remote bookmark `37@pr`:
+
+```sh
+jj git fetch --remote pr
+```
+
+To test a pull request with the features, add it as a parent of the megamerge. Conflicts go into `beta`, as with feature branches.
+
+```sh
+jj rebase -s beta -o main -o feat/<a> -o 37@pr
+```
+
+To follow the unfinished `feat/*` branches of a contributor, add a remote for their fork. Fetch only their `feat/*` branches and no tags. A fork often keeps old copies of `beta` and `main`, and those come back as divergent changes. This example uses the `mavri` fork:
+
+```sh
+jj config set --repo remotes.mavri.fetch-bookmarks 'feat/*'
+jj config set --repo remotes.mavri.fetch-tags '~*'
+jj git fetch --remote mavri
+```
+
+Do not track remote branches from `pr` or from a fork. Name them directly, for example `feat/batched-flights@mavri`. Untracked remote bookmarks are immutable, so nobody rewrites a contributor's commits by accident. If you take over a branch, create a local bookmark with a new name.
 
 ## Push
 
