@@ -1,13 +1,5 @@
-import {
-  //unwrap,
-  //wrap,
-  type DBSchema,
-  deleteDB,
-  type IDBPDatabase,
-  type IDBPTransaction,
-  openDB,
-  type StoreNames,
-} from "idb";
+import type { DBSchema } from "idb";
+import { IdbDatabase, type Migration, type Schedule } from "./idb";
 import logger from "./logger";
 import type {
   AnalyticsEntry,
@@ -59,291 +51,93 @@ interface CacheDB extends DBSchema {
   };
 }
 
-// Runs fn after delay ms and returns a function that cancels it.
-export type Schedule = (fn: () => void, delay: number) => () => void;
-
-const schedule_timeout: Schedule = (fn, delay) => {
-  const timer = setTimeout(fn, delay);
-  return () => clearTimeout(timer);
-};
+export type { Schedule } from "./idb";
 
 export type FFCacheOptions = {
   // The browser clock. Every expiry and timestamp in the cache reads it.
   now?: () => Timestamp;
-  // Schedules the idle close in end_op. The 10 ms polling waits stay on
-  // setTimeout.
+  // Schedules the idle close of the database connection.
   schedule?: Schedule;
 };
 
-type MigrationFn = (
-  db: IDBPDatabase<CacheDB>,
-  transaction: IDBPTransaction<CacheDB, StoreNames<CacheDB>[], "versionchange">,
-) => void;
+// The upgrade steps of ffscouter-cache. Older builds in other tabs open the
+// same database, so a step never changes once it ships (ADR 0017).
+const MIGRATIONS: ReadonlyMap<number, Migration<CacheDB>> = new Map([
+  [
+    1,
+    (db, _) => {
+      const store = db.createObjectStore(STORES.CACHE, {
+        keyPath: "player_id",
+      });
+      store.createIndex("expiry", "expiry", {
+        unique: false,
+      });
+    },
+  ],
+  [
+    2,
+    (db, _) => {
+      const store = db.createObjectStore(STORES.FLIGHTS, {
+        keyPath: "player_id",
+      });
+      store.createIndex("expiry", "expiry", {
+        unique: false,
+      });
+    },
+  ],
+  [
+    3,
+    (db, _) => {
+      const store = db.createObjectStore(STORES.ANALYTICS, {
+        keyPath: "id",
+        autoIncrement: true,
+      });
+      store.createIndex("timestamp", "timestamp", {
+        unique: false,
+      });
+    },
+  ],
+  [
+    4,
+    (db, _) => {
+      const store = db.createObjectStore(STORES.BOUNTY_BOARD, {
+        keyPath: "key",
+      });
+      store.createIndex("expiry", "expiry", {
+        unique: false,
+      });
+    },
+  ],
+]);
+
+const DB_VERSION = 4;
 
 export class FFCache {
-  private db_name: string;
   private now: () => Timestamp;
-  private schedule: Schedule;
-  private db: IDBPDatabase<CacheDB> | null = null;
-  private db_version = 4;
+  private idb: IdbDatabase<CacheDB>;
 
   private cache_interval: number = 60 * 60 * 1000; // one hour cache
   private last_clean = 0;
-  private active_operations = 0;
-  private cancel_close: (() => void) | null = null;
-  private open_promise: Promise<IDBPDatabase<CacheDB>> | null = null;
-  private channel: BroadcastChannel | null = null;
-  private state: "CLOSED" | "OPEN" | "DELETING_LOCAL" | "DELETING_REMOTE" =
-    "CLOSED";
-  private deletion_promise: Promise<void> | null = null;
-  private resolve_deletion: (() => void) | null = null;
-
-  private migrations: Map<number, MigrationFn> = new Map([
-    [
-      1,
-      (db, _) => {
-        const store = db.createObjectStore(STORES.CACHE, {
-          keyPath: "player_id",
-        });
-        store.createIndex("expiry", "expiry", {
-          unique: false,
-        });
-      },
-    ],
-    [
-      2,
-      (db, _) => {
-        const store = db.createObjectStore(STORES.FLIGHTS, {
-          keyPath: "player_id",
-        });
-        store.createIndex("expiry", "expiry", {
-          unique: false,
-        });
-      },
-    ],
-    [
-      3,
-      (db, _) => {
-        const store = db.createObjectStore(STORES.ANALYTICS, {
-          keyPath: "id",
-          autoIncrement: true,
-        });
-        store.createIndex("timestamp", "timestamp", {
-          unique: false,
-        });
-      },
-    ],
-    [
-      4,
-      (db, _) => {
-        const store = db.createObjectStore(STORES.BOUNTY_BOARD, {
-          keyPath: "key",
-        });
-        store.createIndex("expiry", "expiry", {
-          unique: false,
-        });
-      },
-    ],
-  ]);
 
   constructor(db_name: string, options: FFCacheOptions = {}) {
-    this.db_name = db_name;
     this.now = options.now ?? Date.now;
-    this.schedule = options.schedule ?? schedule_timeout;
-    if (typeof BroadcastChannel !== "undefined") {
-      this.channel = new BroadcastChannel(`ffcache-channel-${db_name}`);
-      this.channel.onmessage = (event) => {
-        this.handle_broadcast(event.data);
-      };
-      if (typeof (this.channel as any).unref === "function") {
-        (this.channel as any).unref();
-      }
-    }
+    this.idb = new IdbDatabase<CacheDB>(db_name, {
+      version: DB_VERSION,
+      migrations: MIGRATIONS,
+      schedule: options.schedule,
+    });
   }
 
-  open = async () => {
-    if (this.db) {
-      return this.db;
-    }
-    if (this.open_promise !== null) {
-      return this.open_promise;
-    }
-    if (typeof BroadcastChannel !== "undefined" && !this.channel) {
-      this.channel = new BroadcastChannel(`ffcache-channel-${this.db_name}`);
-      this.channel.onmessage = (event) => {
-        this.handle_broadcast(event.data);
-      };
-      if (typeof (this.channel as any).unref === "function") {
-        (this.channel as any).unref();
-      }
-    }
-    const cache = this;
-    this.open_promise = (async () => {
-      try {
-        const db = await openDB<CacheDB>(this.db_name, this.db_version, {
-          upgrade(db, oldVersion, newVersion, transaction, _event) {
-            // …
-            log.info("Need to upgrade from", oldVersion, "to", newVersion);
+  open = () => this.idb.open();
 
-            for (let i = (oldVersion ?? 0) + 1; i <= cache.db_version; i++) {
-              log.debug(`Migration: ${i}`);
-              const m = cache.migrations.get(i);
-              if (m) {
-                m(db, transaction);
-              } else {
-                log.debug(`Migration not found: ${i}`);
-              }
-              log.debug(`Migration complete: ${i}`);
-            }
-          },
-          blocking(currentVersion, blockedVersion, event) {
-            log.debug(
-              `Can't open ${blockedVersion} because ${currentVersion} is open. Closing.`,
-            );
-            cache.close();
-            if (
-              event?.target &&
-              typeof (event.target as any).close === "function"
-            ) {
-              (event.target as any).close();
-            }
-          },
-          /*blocked(currentVersion, blockedVersion, event) {
-            // …
-          },
-          terminated() {
-            // …
-          },*/
-        });
-        cache.db = db;
-        cache.state = "OPEN";
-        return db;
-      } finally {
-        cache.open_promise = null;
-      }
-    })();
+  close = () => this.idb.close();
 
-    return this.open_promise;
-  };
-
-  close = () => {
-    if (this.db) {
-      this.db.close();
-      this.db = null;
-    }
-    this.state = "CLOSED";
-  };
-
-  start_op = async (): Promise<IDBPDatabase<CacheDB>> => {
-    if (this.state === "DELETING_LOCAL" || this.state === "DELETING_REMOTE") {
-      await this.wait_for_deletion_complete();
-    }
-    this.active_operations++;
-    if (this.cancel_close) {
-      this.cancel_close();
-      this.cancel_close = null;
-    }
-    return await this.open();
-  };
-
-  end_op = () => {
-    this.active_operations = Math.max(0, this.active_operations - 1);
-    if (this.active_operations === 0) {
-      if (this.cancel_close) {
-        this.cancel_close();
-      }
-      this.cancel_close = this.schedule(() => {
-        this.close();
-        this.cancel_close = null;
-      }, 1000);
-    }
-  };
-
-  delete_db = async () => {
-    if (this.cancel_close) {
-      this.cancel_close();
-      this.cancel_close = null;
-    }
-
-    this.state = "DELETING_LOCAL";
-    this.channel?.postMessage({ type: "deleting" });
-
-    await this.wait_for_active_ops();
-    this.close();
-
-    try {
-      await deleteDB(this.db_name, {
-        blocked: () => {
-          log.debug("deleteDB blocked callback called!");
-        },
-      });
-      log.info(`Successfully deleted ${this.db_name} IndexedDB.`);
-    } finally {
-      this.channel?.postMessage({ type: "deleted" });
-      this.state = "CLOSED";
-      if (this.resolve_deletion) {
-        this.resolve_deletion();
-        this.resolve_deletion = null;
-        this.deletion_promise = null;
-      }
-      if (this.channel) {
-        this.channel.close();
-        this.channel = null;
-      }
-    }
-  };
-
-  private handle_broadcast = (data: any) => {
-    if (data && typeof data === "object") {
-      if (data.type === "deleting") {
-        this.state = "DELETING_REMOTE";
-        if (!this.deletion_promise) {
-          this.deletion_promise = new Promise<void>((resolve) => {
-            this.resolve_deletion = resolve;
-          });
-        }
-        this.close();
-      } else if (data.type === "deleted") {
-        this.state = "CLOSED";
-        if (this.resolve_deletion) {
-          this.resolve_deletion();
-          this.resolve_deletion = null;
-          this.deletion_promise = null;
-        }
-      }
-    }
-  };
-
-  private wait_for_deletion_complete = async () => {
-    while (
-      this.state === "DELETING_LOCAL" ||
-      this.state === "DELETING_REMOTE"
-    ) {
-      if (this.deletion_promise !== null) {
-        await this.deletion_promise;
-      } else {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-    }
-  };
-
-  private wait_for_active_ops = async () => {
-    if (this.open_promise !== null) {
-      try {
-        await this.open_promise;
-      } catch {
-        // ignore
-      }
-    }
-    while (this.active_operations > 0) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-  };
+  delete_db = () => this.idb.delete_db();
 
   get = async (
     player_ids: PlayerId[],
   ): Promise<Map<PlayerId, CachedFFData | null>> => {
-    const db = await this.start_op();
+    const db = await this.idb.start_op();
     try {
       const tx = db.transaction(STORES.CACHE, "readonly");
 
@@ -362,12 +156,12 @@ export class FFCache {
 
       return result;
     } finally {
-      this.end_op();
+      this.idb.end_op();
     }
   };
 
   update = async (values: FFData[]): Promise<void> => {
-    const db = await this.start_op();
+    const db = await this.idb.start_op();
     try {
       const tx = db.transaction(STORES.CACHE, "readwrite");
 
@@ -386,7 +180,7 @@ export class FFCache {
 
       await tx.done;
     } finally {
-      this.end_op();
+      this.idb.end_op();
     }
   };
 
@@ -398,7 +192,7 @@ export class FFCache {
     this.last_clean = now;
 
     const runClean = async () => {
-      const db = await this.start_op();
+      const db = await this.idb.start_op();
       try {
         // Clean CACHE
         {
@@ -449,7 +243,7 @@ export class FFCache {
           await tx.done;
         }
       } finally {
-        this.end_op();
+        this.idb.end_op();
       }
     };
 
@@ -467,7 +261,7 @@ export class FFCache {
   get_flight = async (
     player_id: PlayerId,
   ): Promise<CachedFlightData | null> => {
-    const db = await this.start_op();
+    const db = await this.idb.start_op();
     try {
       const tx = db.transaction(STORES.FLIGHTS, "readonly");
       const entry = await tx.store.get(player_id);
@@ -478,7 +272,7 @@ export class FFCache {
       }
       return entry as CachedFlightData;
     } finally {
-      this.end_op();
+      this.idb.end_op();
     }
   };
 
@@ -486,7 +280,7 @@ export class FFCache {
     value: PlayerFlightsResponse,
     cache_interval = 60 * 1000,
   ): Promise<void> => {
-    const db = await this.start_op();
+    const db = await this.idb.start_op();
     try {
       const tx = db.transaction(STORES.FLIGHTS, "readwrite");
 
@@ -498,25 +292,25 @@ export class FFCache {
       await tx.store.put(value_expiry);
       await tx.done;
     } finally {
-      this.end_op();
+      this.idb.end_op();
     }
   };
 
   delete_flight = async (player_id: PlayerId): Promise<void> => {
-    const db = await this.start_op();
+    const db = await this.idb.start_op();
     try {
       const tx = db.transaction(STORES.FLIGHTS, "readwrite");
       await tx.store.delete(player_id);
       await tx.done;
     } finally {
-      this.end_op();
+      this.idb.end_op();
     }
   };
 
   get_bounty_board = async <T>(
     key: string,
   ): Promise<BountyBoardEntry<T> | null> => {
-    const db = await this.start_op();
+    const db = await this.idb.start_op();
     try {
       const tx = db.transaction(STORES.BOUNTY_BOARD, "readonly");
       const entry = await tx.store.get(key);
@@ -527,7 +321,7 @@ export class FFCache {
       }
       return entry as BountyBoardEntry<T>;
     } finally {
-      this.end_op();
+      this.idb.end_op();
     }
   };
 
@@ -536,31 +330,31 @@ export class FFCache {
     value: T,
     expiry: Timestamp,
   ): Promise<void> => {
-    const db = await this.start_op();
+    const db = await this.idb.start_op();
     try {
       const tx = db.transaction(STORES.BOUNTY_BOARD, "readwrite");
       await tx.store.put({ key, value, expiry });
       await tx.done;
     } finally {
-      this.end_op();
+      this.idb.end_op();
     }
   };
 
   delete_bounty_board = async (key: string): Promise<void> => {
-    const db = await this.start_op();
+    const db = await this.idb.start_op();
     try {
       const tx = db.transaction(STORES.BOUNTY_BOARD, "readwrite");
       await tx.store.delete(key);
       await tx.done;
     } finally {
-      this.end_op();
+      this.idb.end_op();
     }
   };
 
   add_analytics = async (
     entry: Omit<AnalyticsEntry, "id" | "timestamp">,
   ): Promise<void> => {
-    const db = await this.start_op();
+    const db = await this.idb.start_op();
     try {
       const tx = db.transaction(STORES.ANALYTICS, "readwrite");
       const value: AnalyticsEntry = {
@@ -570,35 +364,35 @@ export class FFCache {
       await tx.store.add(value);
       await tx.done;
     } finally {
-      this.end_op();
+      this.idb.end_op();
     }
   };
 
   get_analytics = async (): Promise<AnalyticsEntry[]> => {
-    const db = await this.start_op();
+    const db = await this.idb.start_op();
     try {
       const tx = db.transaction(STORES.ANALYTICS, "readonly");
       const res = await tx.store.getAll();
       await tx.done;
       return res as AnalyticsEntry[];
     } finally {
-      this.end_op();
+      this.idb.end_op();
     }
   };
 
   clear_analytics = async (): Promise<void> => {
-    const db = await this.start_op();
+    const db = await this.idb.start_op();
     try {
       const tx = db.transaction(STORES.ANALYTICS, "readwrite");
       await tx.store.clear();
       await tx.done;
     } finally {
-      this.end_op();
+      this.idb.end_op();
     }
   };
 
   dump = async (): Promise<CachedFFData[]> => {
-    const db = await this.start_op();
+    const db = await this.idb.start_op();
     try {
       const tx = db.transaction(STORES.CACHE, "readonly");
 
@@ -606,19 +400,19 @@ export class FFCache {
       await tx.done;
       return res as CachedFFData[];
     } finally {
-      this.end_op();
+      this.idb.end_op();
     }
   };
 
   dump_flights = async (): Promise<CachedFlightData[]> => {
-    const db = await this.start_op();
+    const db = await this.idb.start_op();
     try {
       const tx = db.transaction(STORES.FLIGHTS, "readonly");
       const res = await tx.store.getAll();
       await tx.done;
       return res as CachedFlightData[];
     } finally {
-      this.end_op();
+      this.idb.end_op();
     }
   };
 }
