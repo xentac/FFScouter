@@ -12,7 +12,7 @@ import {
   wait_for_element,
 } from "@utils/dom";
 import { ffscouter } from "@utils/ffscouter";
-import logger, { LogLevel } from "@utils/logger";
+import logger from "@utils/logger";
 import { clear_v2_data } from "@utils/migrate";
 import { format_timestamp } from "@utils/strings";
 
@@ -106,63 +106,71 @@ export default {
     // Listen for the custom save event
     panel.addEventListener("ff-save", async (e: Event) => {
       const detail = (e as CustomEvent).detail;
-      ffconfig.key = detail.apiKey;
-      ffconfig.low_ff_range = detail.lowRange;
-      ffconfig.high_ff_range = detail.highRange;
-      ffconfig.max_ff_range = detail.maxRange;
-      ffconfig.chain_button_enabled = detail.chainButtonEnabled;
-      ffconfig.chain_link_type = detail.chainLinkType;
-      ffconfig.chain_tab_type = detail.chainTabType;
-      ffconfig.chain_ff_target = detail.chainFFTarget;
-      ffconfig.chain_min_level = detail.chainMinLevel;
-      ffconfig.chain_max_level = detail.chainMaxLevel;
-      ffconfig.chain_inactive = detail.chainInactive;
-      ffconfig.chain_min_ff = detail.chainMinFF;
-      ffconfig.chain_max_ff = detail.chainMaxFF;
-      ffconfig.chain_factionless = detail.chainFactionless;
-      ffconfig.ff_history_enabled = detail.ffHistoryEnabled;
-      ffconfig.factions_col_display = detail.factionsColDisplay;
-      ffconfig.war_col_display = detail.warColDisplay;
-      ffconfig.mini_profile_display = detail.miniProfileDisplay;
-      ffconfig.debug_logs = detail.debugLogs;
-      if (detail.debugLogs) {
-        logger.setLevel(LogLevel.DEBUG);
-      } else {
-        logger.setLevel(LogLevel.INFO);
+      // One update saves every field in one transaction. It fires
+      // ff-config-updated when the commit ends, and it sets the logger level.
+      try {
+        await ffconfig.update({
+          key: detail.apiKey,
+          low_ff_range: detail.lowRange,
+          high_ff_range: detail.highRange,
+          max_ff_range: detail.maxRange,
+          chain_button_enabled: detail.chainButtonEnabled,
+          chain_link_type: detail.chainLinkType,
+          chain_tab_type: detail.chainTabType,
+          chain_ff_target: detail.chainFFTarget,
+          chain_min_level: detail.chainMinLevel,
+          chain_max_level: detail.chainMaxLevel,
+          chain_inactive: detail.chainInactive,
+          chain_min_ff: detail.chainMinFF,
+          chain_max_ff: detail.chainMaxFF,
+          chain_factionless: detail.chainFactionless,
+          ff_history_enabled: detail.ffHistoryEnabled,
+          factions_col_display: detail.factionsColDisplay,
+          war_col_display: detail.warColDisplay,
+          mini_profile_display: detail.miniProfileDisplay,
+          debug_logs: detail.debugLogs,
+          analytics_enabled: detail.analyticsEnabled,
+          network_interception_enabled: detail.networkInterceptionEnabled,
+          gauge_marker_type: detail.gaugeMarkerType,
+          gauge_marker_scale: detail.gaugeMarkerScale,
+          gauge_marker_border_width: detail.gaugeMarkerBorderWidth,
+          gauge_marker_justify: detail.gaugeMarkerJustify,
+          color_scheme: detail.colorScheme,
+          war_quick_attack_action: detail.warQuickAttackAction,
+          status_attack_links_enabled: detail.statusAttackLinksEnabled,
+          debug_disable_pda_http: detail.debugDisablePdaHttp,
+          debug_force_react_fallback: detail.debugForceReactFallback,
+          settings_panel_own_profile_only: detail.settingsPanelOwnProfileOnly,
+          faction_filter_enabled: detail.factionFilterEnabled,
+          war_filter_enabled: detail.warFilterEnabled,
+          stat_distribution_badge_enabled: detail.statDistributionBadgeEnabled,
+          bounty_board_enabled: detail.bountyBoardEnabled,
+          bounty_attack_action: detail.bountyAttackAction,
+          od_insurance_enabled: detail.odInsuranceEnabled,
+        });
+      } catch (err) {
+        logger.error("Failed to save settings", err);
+        toast("Settings were not saved. Try again.", TOAST_LEVEL.ERROR);
+        return;
       }
-      ffconfig.analytics_enabled = detail.analyticsEnabled;
-      ffconfig.network_interception_enabled = detail.networkInterceptionEnabled;
-      ffconfig.gauge_marker_type = detail.gaugeMarkerType;
-      ffconfig.gauge_marker_scale = detail.gaugeMarkerScale;
-      ffconfig.gauge_marker_border_width = detail.gaugeMarkerBorderWidth;
-      ffconfig.gauge_marker_justify = detail.gaugeMarkerJustify;
       document.body.style.setProperty(
         "--ffscouter-marker-scale",
         `${detail.gaugeMarkerScale / 100}`,
       );
-      ffconfig.color_scheme = detail.colorScheme;
-      ffconfig.war_quick_attack_action = detail.warQuickAttackAction;
-      ffconfig.status_attack_links_enabled = detail.statusAttackLinksEnabled;
-      ffconfig.debug_disable_pda_http = detail.debugDisablePdaHttp;
-      ffconfig.debug_force_react_fallback = detail.debugForceReactFallback;
-      ffconfig.settings_panel_own_profile_only =
-        detail.settingsPanelOwnProfileOnly;
-      ffconfig.faction_filter_enabled = detail.factionFilterEnabled;
-      ffconfig.war_filter_enabled = detail.warFilterEnabled;
-      ffconfig.stat_distribution_badge_enabled =
-        detail.statDistributionBadgeEnabled;
-      ffconfig.bounty_board_enabled = detail.bountyBoardEnabled;
-      ffconfig.bounty_attack_action = detail.bountyAttackAction;
-      ffconfig.od_insurance_enabled = detail.odInsuranceEnabled;
       panel.isPremium = await check_key_status.is_premium(true);
       panel.isKeyRegistered = await check_key_status.is_registered(false);
       toast("Settings saved successfully!");
-      window.dispatchEvent(new CustomEvent("ff-config-updated"));
     });
 
     // Listen for the custom reset event
-    panel.addEventListener("ff-reset", () => {
-      ffconfig.reset();
+    panel.addEventListener("ff-reset", async () => {
+      try {
+        await ffconfig.reset();
+      } catch (err) {
+        logger.error("Failed to reset settings", err);
+        toast("Settings were not reset. Try again.", TOAST_LEVEL.ERROR);
+        return;
+      }
 
       // Push defaults back to panel properties to update UI
       panel.apiKey = ffconfig.key || "";
@@ -210,7 +218,6 @@ export default {
       panel.odInsuranceEnabled = ffconfig.od_insurance_enabled;
 
       toast("Settings reset to defaults!");
-      window.dispatchEvent(new CustomEvent("ff-config-updated"));
     });
 
     // Listen for the custom clear cache event

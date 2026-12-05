@@ -2,9 +2,9 @@ import type { Feature } from "@features/feature";
 import { StartTime } from "@features/feature";
 import { Features } from "@features/index";
 import { wait_for_body } from "@utils/dom";
+import { ffconfig } from "@utils/ffconfig";
 import { ffscouter } from "@utils/ffscouter";
 import logger from "@utils/logger";
-import { run_migration } from "@utils/migrate";
 import { registerHttpInterceptor } from "@utils/network";
 import { init_ui } from "./ui";
 
@@ -44,9 +44,12 @@ async function main() {
   }
   document.documentElement.setAttribute(INJECTION_KEY, "1");
 
+  // Every feature reads Settings, so they load before anything else. The
+  // load also runs the one-time copy of the old localStorage Settings.
+  await ffconfig.load();
+
   log.info("Initializing", __FF_SCOUTER_V2_VERSION__);
 
-  run_migration();
   init_ui();
 
   if (ffscouter.analytics_enabled) {

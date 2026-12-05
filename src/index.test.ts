@@ -4,9 +4,10 @@ import type { Feature } from "@features/feature";
 import { StartTime } from "@features/feature";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const { infoSpy, errorSpy } = vi.hoisted(() => ({
+const { infoSpy, errorSpy, loadSettings } = vi.hoisted(() => ({
   infoSpy: vi.fn(),
   errorSpy: vi.fn(),
+  loadSettings: vi.fn(),
 }));
 
 let mockFeatures: Feature[] = [];
@@ -25,8 +26,8 @@ vi.mock("@utils/ffscouter", () => ({
   ffscouter: { analytics_enabled: false },
 }));
 
-vi.mock("@utils/migrate", () => ({
-  run_migration: vi.fn(),
+vi.mock("@utils/ffconfig", () => ({
+  ffconfig: { load: loadSettings },
 }));
 
 vi.mock("@utils/network", () => ({
@@ -72,6 +73,7 @@ describe("main() boot sequence", () => {
     document.documentElement.removeAttribute(INJECTION_KEY);
     mockFeatures = [];
     vi.clearAllMocks();
+    loadSettings.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -94,6 +96,32 @@ describe("main() boot sequence", () => {
 
     expect(feat.run).toHaveBeenCalledTimes(1);
     expect(infoSpy).toHaveBeenCalledWith("Script already injected");
+  });
+
+  test("no feature starts before the Settings load ends", async () => {
+    let finish_load: () => void = () => {};
+    loadSettings.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finish_load = resolve;
+      }),
+    );
+    const early = makeFeature({
+      name: "early",
+      executionTime: StartTime.DocumentStart,
+    });
+    mockFeatures = [early];
+
+    await import("./index");
+    await flush();
+    expect(loadSettings).toHaveBeenCalledTimes(1);
+    expect(early.shouldRun).not.toHaveBeenCalled();
+    // The injection mark is set before the wait, so a second injection
+    // during the load still stops.
+    expect(document.documentElement.hasAttribute(INJECTION_KEY)).toBe(true);
+
+    finish_load();
+    await flush();
+    expect(early.run).toHaveBeenCalledTimes(1);
   });
 
   test("a feature whose shouldRun() throws does not prevent other features from running", async () => {

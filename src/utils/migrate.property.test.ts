@@ -1,21 +1,34 @@
 // @vitest-environment jsdom
-// Properties for the v2 to v3 settings migration. run_migration runs on
-// every page load (src/index.ts) and reads v2 text that an older script
-// wrote, so it must accept any v2 content and keep any v3 setting.
+// Properties for the v2 to v3 settings migration. run_migration runs on the
+// first load of the Settings (FFConfig.load), before the one-time copy into
+// IndexedDB. It reads v2 text that an older script wrote, so it must accept
+// any v2 content and keep any v3 setting.
 import { fc, test } from "@fast-check/vitest";
+import { deleteDB } from "idb";
 import { beforeEach, describe, expect, vi } from "vitest";
 import {
   ChainLinkType,
   ChainTabType,
   CONFIG_DEFAULTS,
   FactionsColDisplay,
-  ffconfig,
+  FFConfig,
 } from "./ffconfig";
 import { clear_v2_data, run_migration } from "./migrate";
 
 const V2_PREFIX = "ffscouterv2-";
-// FFConfig's own Storage prefix: ffconfig is new FFConfig("ffsv3-config").
+// The localStorage prefix that the one-time copy reads.
 const V3_PREFIX = "ffsv3-config";
+
+// Each run gets its own database, so the copy runs once in each run.
+let db_count = 0;
+const next_db = () => `migrate-property-${db_count++}`;
+
+// One page load: a new FFConfig over the database, loaded.
+async function page_load(db_name: string): Promise<FFConfig> {
+  const config = new FFConfig(db_name);
+  await config.load();
+  return config;
+}
 
 // The v3 settings that the migration can write, as FFConfig names them.
 const V3_SETTINGS = [
@@ -239,7 +252,7 @@ const VALID_V3: Record<(typeof V3_SETTINGS)[number], (v: unknown) => boolean> =
 
 // What FFConfig reads for each migrated setting. Only the settings that the
 // migration covers.
-function read_settings() {
+function read_settings(ffconfig: FFConfig) {
   return {
     key: ffconfig.key,
     debug_logs: ffconfig.debug_logs,
@@ -401,34 +414,35 @@ describe("run_migration properties", () => {
   // property does not judge junk.
   test.prop([v2_valid_arb])(
     "FFConfig reads each migrated v2 setting as v2 showed it",
-    (v2) => {
+    async (v2) => {
+      localStorage.clear();
       write_v2_valid(v2);
-      run_migration();
-      expect(read_settings()).toEqual(v2_meaning(v2));
+      const db_name = next_db();
+      const config = await page_load(db_name);
+      expect(read_settings(config)).toEqual(v2_meaning(v2));
+      await deleteDB(db_name);
     },
   );
 
   // Rule: Reset to defaults gives the defaults, also after the next page
   // load. Source: the settings panel's reset handler, which calls
-  // FFConfig.reset and says "Settings reset to defaults!". run_migration
-  // runs again on that load, and v2 data stays until Clear Cache.
-  // FFConfig.reset keeps the API key on purpose, so the key is not
-  // compared.
-  // Known bug: https://github.com/xentac/FFScouter/issues/95.
-  // The right behavior is not decided, so the property is marked `.fails`,
-  // with the counterexample pinned. Remove `.fails` when it is fixed. Keep
-  // the example.
-  test.fails.prop([v2_valid_arb], {
+  // FFConfig.reset and says "Settings reset to defaults!". The v2 data
+  // stays until Clear Cache, but the copy into IndexedDB runs only once,
+  // behind its marker, so the next load does not bring the v2 values back.
+  // This was https://github.com/xentac/FFScouter/issues/95. Keep the
+  // example. FFConfig.reset keeps the API key on purpose, so the key is
+  // not compared.
+  test.prop([v2_valid_arb], {
     examples: [[{ chain_link_type: "profile" } as V2Valid]],
-  })("a reset stays at the defaults after the next migration", (v2) => {
+  })("a reset stays at the defaults after the next page load", async (v2) => {
+    localStorage.clear();
     write_v2_valid(v2);
-    run_migration();
-    ffconfig.reset();
-    // The next page load.
-    run_migration();
-    const { key: _key, ...settings } = read_settings();
+    const db_name = next_db();
+    await (await page_load(db_name)).reset();
+    const { key: _key, ...settings } = read_settings(await page_load(db_name));
     const { key: _default_key, ...defaults } = DEFAULT_SETTINGS;
     expect(settings).toEqual(defaults);
+    await deleteDB(db_name);
   });
 });
 
