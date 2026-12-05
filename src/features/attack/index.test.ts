@@ -111,12 +111,14 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => {
+afterEach(async () => {
   unmount_bounty_row();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
-  ffconfig.reset();
-  ffconfig.key = "";
+  // reset fires ff-config-updated when its commit ends. Wait for it, so the
+  // event does not reach the next test.
+  await ffconfig.reset();
+  await ffconfig.update({ key: "" });
 });
 
 describe("attack page bounty row", () => {

@@ -117,9 +117,9 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => {
-  ffconfig.reset();
-  ffconfig.key = "";
+afterEach(async () => {
+  await ffconfig.reset();
+  await ffconfig.update({ key: "" });
 });
 
 function Shell({ variant }: { variant: "modal" | "section" }) {
@@ -658,12 +658,12 @@ describe("Bounty Board Launcher", () => {
     expect(launcher().style.top).toBe("174px");
   });
 
-  test("the dragged position survives a reload and a settings reset", () => {
+  test("the dragged position survives a reload and a settings reset", async () => {
     minimized();
     const first = render(<BountyBoard variant="modal" />);
     press(launcher(), [1000, 680], [310, 190]);
     first.unmount();
-    ffconfig.reset();
+    await ffconfig.reset();
 
     render(<BountyBoard variant="modal" />);
     expect(launcher().style.left).toBe("8px");

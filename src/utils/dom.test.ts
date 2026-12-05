@@ -89,9 +89,9 @@ function mock_ff_data(
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   document.body.innerHTML = "";
-  ffconfig.reset();
+  await ffconfig.reset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });

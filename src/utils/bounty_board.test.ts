@@ -21,11 +21,12 @@ import { FFCache } from "./ffcache";
 import { FFConfig } from "./ffconfig";
 import { DB_NAME } from "./ffscouter";
 
-const TEST_PREFIX = "ffscouter-bounty-test.";
-
 // A fresh IndexedDB per test, so no test sees another's board or failure.
 let db_counter = 0;
 let test_db = "";
+// The Settings of the test. Every simulated page load shares them, because
+// Settings are not what these tests check.
+let config: FFConfig;
 
 // The caches read this clock. A test moves time with advance().
 const clock = make_clock(0);
@@ -35,16 +36,16 @@ beforeEach(() => {
   clock.set(new Date("2026-02-02T00:00:00Z").getTime());
   localStorage.clear();
   test_db = `ffscouter-bounty-test-${db_counter++}`;
+  config = new FFConfig(`${test_db}-config`);
 });
 
 afterEach(async () => {
   await new FFCache(test_db).delete_db();
 });
 
-// A fresh cache instance with its own FFConfig/FFCache objects over the same
+// A fresh cache instance with its own FFCache object over the same
 // IndexedDB, simulating a new page load.
 const make_page_load = (query: typeof query_bounty_seller_board) => {
-  const config = new FFConfig(TEST_PREFIX);
   return new BountyBoardCache(config, {
     cache: new FFCache(test_db, { now }),
     query,
@@ -53,7 +54,7 @@ const make_page_load = (query: typeof query_bounty_seller_board) => {
 };
 
 const set_key = () => {
-  new FFConfig(TEST_PREFIX).key = "test-key";
+  config.key = "test-key";
 };
 
 test("get_board fetches with the configured key and returns the board", async () => {
@@ -99,7 +100,7 @@ test("the default cache reads the same clock as the board cache", async () => {
     .mockResolvedValue({ result: SELLER_BOARD_RESPONSE, blank: false });
   // No cache passed. The clock is in 2026-02, before the real clock, so a
   // cache on the real clock would see the stored board as expired.
-  const cache = new BountyBoardCache(new FFConfig(TEST_PREFIX), {
+  const cache = new BountyBoardCache(config, {
     query,
     now,
   });
@@ -107,7 +108,7 @@ test("the default cache reads the same clock as the board cache", async () => {
     await cache.get_board();
     advance(BOUNTY_BOARD_FRESHNESS_FLOOR_MS - 1000);
     // A new instance has no in-flight lookup, so it must read the stored row.
-    await new BountyBoardCache(new FFConfig(TEST_PREFIX), {
+    await new BountyBoardCache(config, {
       query,
       now,
     }).get_board();
@@ -446,7 +447,7 @@ test("an IndexedDB fault is a cache miss, not a board failure", async () => {
   broken.get_bounty_board = vi.fn().mockRejectedValue(new Error("idb down"));
   broken.put_bounty_board = vi.fn().mockRejectedValue(new Error("idb down"));
   broken.delete_bounty_board = vi.fn().mockRejectedValue(new Error("idb down"));
-  const cache = new BountyBoardCache(new FFConfig(TEST_PREFIX), {
+  const cache = new BountyBoardCache(config, {
     cache: broken,
     query,
     now,
@@ -475,7 +476,6 @@ const make_page_load_with_submit = (
   query: typeof query_bounty_seller_board,
   submit: typeof submit_bounty_seller_claim,
 ) => {
-  const config = new FFConfig(TEST_PREFIX);
   return new BountyBoardCache(config, {
     cache: new FFCache(test_db, { now }),
     query,
@@ -574,7 +574,7 @@ test("a claim during a board fetch does not write the stale board back", async (
     return { result: CLAIM_CREATE_RESPONSE, blank: false };
   });
   const make_page = () =>
-    new BountyBoardCache(new FFConfig(TEST_PREFIX), {
+    new BountyBoardCache(config, {
       cache: store,
       query,
       submit: submit as never,
