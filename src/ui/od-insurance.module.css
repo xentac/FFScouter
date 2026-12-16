@@ -251,6 +251,21 @@
   line-height: 1.4;
 }
 
+.ff-od-insurance__auto-od {
+  margin: 4px 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.ff-od-insurance__auto-od-on {
+  color: var(--ffscouter-status-okay-color);
+}
+
+.ff-od-insurance__auto-od-off {
+  color: var(--ffscouter-status-out-color);
+}
+
 .ff-od-insurance__footer {
   margin-top: 10px;
   font-size: 11px;

@@ -1,6 +1,7 @@
 import { OdInsurance } from "@ui/od-insurance";
 import { SendHelper } from "@ui/od-send-helper";
 import { toast } from "@ui/toast";
+import { check_key_status } from "@utils/check_key";
 import { torn_page, wait_for_element } from "@utils/dom";
 import { ffconfig } from "@utils/ffconfig";
 import logger from "@utils/logger";
@@ -60,6 +61,10 @@ let wrap_wait: AbortController | null = null;
 // Retry in the modal must not take the buttons away.
 let covered: number[] = [];
 
+// Whether the account is configured for automatic OD detection, from the
+// check-key endpoint. Null until known.
+let auto_od_payouts: boolean | null = null;
+
 // The Selected Plan and where the Send Helper is (ADR 0014). Page memory
 // only: a reload, the helper's X, the end of a successful send, or turning
 // the feature off clears it. A new pick replaces it.
@@ -108,7 +113,16 @@ const same_ids = (a: readonly number[], b: readonly number[]) => {
 // or Retry in the modal), so a change in the covered items updates the rows.
 // One function for the life of the module, so the component's mount effect
 // does not run again on a render.
+async function load_auto_od_payouts(): Promise<void> {
+  const next = await check_key_status.auto_od_insurance_payouts();
+  if (mounted && next !== auto_od_payouts) {
+    auto_od_payouts = next;
+    render();
+  }
+}
+
 async function load_plans() {
+  void load_auto_od_payouts();
   const state = await od_insurance_plans.get();
   // The feature can turn off while the request runs.
   if (mounted && state.status !== "failed") {
@@ -138,6 +152,7 @@ function render() {
     createElement(OdInsurance, {
       slots: [...slots],
       load: load_plans,
+      autoOdPayouts: auto_od_payouts,
       onHide: hide_feature,
       onPick: pick,
       helper: helper
@@ -205,6 +220,7 @@ export function stop_od_insurance(): void {
   remove_row_slots(document);
   slots.length = 0;
   covered = [];
+  auto_od_payouts = null;
   helper = null;
 }
 

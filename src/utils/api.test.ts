@@ -271,6 +271,7 @@ test("check_key success", async () => {
     faction_id: 12345,
     faction_premium_expires_at: 1768192500,
     premium_entitlement_source: "patreon",
+    auto_od_insurance_payouts: false,
   };
 
   const success: typeof gmRequest = vi.fn().mockResolvedValue({

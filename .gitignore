@@ -4,3 +4,4 @@ node_modules/
 /coverage
 /dummy-non-existing-folder
 .antigravitycli
+.idea

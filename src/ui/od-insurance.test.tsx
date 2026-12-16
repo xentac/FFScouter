@@ -30,13 +30,18 @@ afterEach(cleanup);
 
 const FRESH: PlansState = { status: "fresh", response: PLANS_RESPONSE };
 
-const modal = (plans: PlansState | null, onRetry = vi.fn()) => {
+const modal = (
+  plans: PlansState | null,
+  onRetry = vi.fn(),
+  autoOdPayouts: boolean | null = null,
+) => {
   const onClose = vi.fn();
   const onHide = vi.fn();
   const onPick = vi.fn();
   render(
     <OdInsuranceModal
       plans={plans}
+      autoOdPayouts={autoOdPayouts}
       onClose={onClose}
       onRetry={onRetry}
       onHide={onHide}
@@ -139,6 +144,31 @@ describe("OdInsuranceModal", () => {
   test("shows a loading line before the first answer", () => {
     modal(null);
     expect(screen.getByText("Loading plans…")).toBeTruthy();
+  });
+
+  test("shows the automatic OD detection status in red or green", () => {
+    modal(FRESH, vi.fn(), false);
+    const off = screen.getByRole("status");
+    expect(off.className).toContain("ff-od-insurance__auto-od-off");
+    expect(off.textContent).toContain(
+      "Your account is not configured for automatic OD detection.",
+    );
+    const link = screen.getByRole("link", { name: "here" });
+    expect(link.getAttribute("href")).toBe(
+      "https://ffscouter.com/od-insurance",
+    );
+    cleanup();
+
+    modal(FRESH, vi.fn(), true);
+    const on = screen.getByRole("status");
+    expect(on.className).toContain("ff-od-insurance__auto-od-on");
+    expect(on.textContent).toContain(
+      "Automatic OD detection is configured for your account.",
+    );
+    cleanup();
+
+    modal(FRESH, vi.fn(), null);
+    expect(screen.queryByText(/automatic OD detection/)).toBeNull();
   });
 
   test("links the guide and the Settings toggle in the footer", () => {
