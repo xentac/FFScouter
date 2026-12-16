@@ -27,6 +27,7 @@ const mockCheckSuccess = {
   faction_id: 123,
   faction_premium_expires_at: 5000,
   premium_entitlement_source: "patreon",
+  auto_od_insurance_payouts: false,
 };
 
 beforeEach(() => {
@@ -131,6 +132,28 @@ test("is_premium returns correct premium state", async () => {
   // Case 3: API fails (returns blank) — premium status is unknown
   vi.mocked(check_key).mockResolvedValue({ blank: true });
   expect(await checkKeyStatusHelper.is_premium(true)).toBe(null);
+});
+
+test("auto_od_insurance_payouts returns the automatic detection state", async () => {
+  vi.mocked(check_key).mockResolvedValue({
+    result: { ...mockCheckSuccess, auto_od_insurance_payouts: true },
+    blank: false,
+  });
+  expect(await checkKeyStatusHelper.auto_od_insurance_payouts()).toBe(true);
+
+  vi.mocked(check_key).mockResolvedValue({
+    result: mockCheckSuccess,
+    blank: false,
+  });
+  expect(await checkKeyStatusHelper.auto_od_insurance_payouts(true)).toBe(
+    false,
+  );
+
+  vi.mocked(check_key).mockResolvedValue({ blank: true });
+  expect(await checkKeyStatusHelper.auto_od_insurance_payouts(true)).toBe(null);
+
+  vi.mocked(check_key).mockRejectedValue(new Error("API failure"));
+  expect(await checkKeyStatusHelper.auto_od_insurance_payouts(true)).toBe(null);
 });
 
 test("clear removes cached status", async () => {

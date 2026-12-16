@@ -33,6 +33,9 @@ const cls = {
   code: styles["ff-od-insurance__code"],
   copyStatus: styles["ff-od-insurance__copy-status"],
   note: styles["ff-od-insurance__note"],
+  autoOd: styles["ff-od-insurance__auto-od"],
+  autoOdOn: styles["ff-od-insurance__auto-od-on"],
+  autoOdOff: styles["ff-od-insurance__auto-od-off"],
   footer: styles["ff-od-insurance__footer"],
   hide: styles["ff-od-insurance__hide"],
 };
@@ -234,10 +237,12 @@ function PlanList({
 
 function ModalBody({
   plans,
+  autoOdPayouts,
   onRetry,
   onPick,
 }: {
   plans: ModalPlans;
+  autoOdPayouts: boolean | null;
   onRetry: () => void;
   onPick: OnPick;
 }) {
@@ -271,6 +276,25 @@ function ModalBody({
           {saved_age(plans.fetched_at)}.
         </p>
       )}
+      {autoOdPayouts !== null && (
+        <p
+          className={`${cls.autoOd} ${autoOdPayouts ? cls.autoOdOn : cls.autoOdOff}`}
+          role="status"
+        >
+          {autoOdPayouts ? (
+            "Automatic OD detection is configured for your account."
+          ) : (
+            <>
+              Your account is not configured for automatic OD detection.
+              Register a new API key with the correct permissions{" "}
+              <ExternalLink href="https://ffscouter.com/od-insurance">
+                here
+              </ExternalLink>
+              .
+            </>
+          )}
+        </p>
+      )}
       {payable.length > 0 ? (
         <>
           <p className={cls.intro}>
@@ -295,12 +319,14 @@ function ModalBody({
 
 export function OdInsuranceModal({
   plans,
+  autoOdPayouts = null,
   onClose,
   onRetry,
   onHide,
   onPick,
 }: {
   plans: ModalPlans;
+  autoOdPayouts?: boolean | null;
   onClose: () => void;
   onRetry: () => void;
   // Turns the whole feature off, the same as the Settings toggle.
@@ -347,7 +373,12 @@ export function OdInsuranceModal({
           </button>
         </div>
         <div className={cls.body}>
-          <ModalBody plans={plans} onRetry={onRetry} onPick={onPick} />
+          <ModalBody
+            plans={plans}
+            autoOdPayouts={autoOdPayouts}
+            onRetry={onRetry}
+            onPick={onPick}
+          />
           <div className={cls.footer}>
             OD Insurance is a paid ffscouter.com service.{" "}
             <GuideLink>How it works</GuideLink>.
@@ -395,12 +426,14 @@ export function OdInsurance({
   slots,
   load,
   onHide,
+  autoOdPayouts = null,
   onPick = () => {},
   helper = null,
 }: {
   slots: HTMLElement[];
   load: () => Promise<PlansState>;
   onHide: () => void;
+  autoOdPayouts?: boolean | null;
   // A pick closes the modal first, then creates the Selected Plan.
   onPick?: OnPick;
   // The Send Helper while a Selected Plan exists.
@@ -449,6 +482,7 @@ export function OdInsurance({
       {open && (
         <OdInsuranceModal
           plans={plans}
+          autoOdPayouts={autoOdPayouts}
           onClose={close}
           onRetry={() => {
             setPlans(null);

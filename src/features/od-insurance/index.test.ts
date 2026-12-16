@@ -7,6 +7,7 @@ import {
   WEEKLY_PLAN,
 } from "@utils/__fixtures__/od_insurance";
 import { query_od_insurance_plans } from "@utils/api";
+import { check_key_status } from "@utils/check_key";
 import { torn_page } from "@utils/dom";
 import { ffconfig } from "@utils/ffconfig";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -19,6 +20,10 @@ import feature, { stop_od_insurance } from "./index";
 vi.mock("@utils/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@utils/api")>()),
   query_od_insurance_plans: vi.fn(),
+}));
+
+vi.mock("@utils/check_key", () => ({
+  check_key_status: { auto_od_insurance_payouts: vi.fn() },
 }));
 
 vi.mock("@utils/dom", async (importOriginal) => ({
@@ -57,6 +62,9 @@ beforeEach(() => {
     result: PLANS_RESPONSE,
     blank: false,
   });
+  vi.mocked(check_key_status.auto_od_insurance_payouts).mockResolvedValue(
+    false,
+  );
   document.body.innerHTML = skeleton;
 });
 
@@ -92,6 +100,37 @@ describe("rows", () => {
     await act(async () => row_buttons()[0]?.click());
     expect(document.querySelector("dialog")?.textContent).toContain(
       "2 Hour Ecstasy Insurance",
+    );
+  });
+
+  test("shows whether the account has automatic OD detection in the modal", async () => {
+    fill_panel(drugsPlain);
+    await act(() => feature.run());
+    await waitFor(() => expect(row_buttons()).toHaveLength(2));
+    await act(async () => row_buttons()[0]?.click());
+    await waitFor(() =>
+      expect(document.querySelector("dialog")?.textContent).toContain(
+        "Your account is not configured for automatic OD detection.",
+      ),
+    );
+    expect(check_key_status.auto_od_insurance_payouts).toHaveBeenCalled();
+  });
+
+  test("shows automatic OD detection as enabled when check-key says so", async () => {
+    vi.mocked(check_key_status.auto_od_insurance_payouts).mockResolvedValue(
+      true,
+    );
+    fill_panel(drugsPlain);
+    await act(() => feature.run());
+    await waitFor(() => expect(row_buttons()).toHaveLength(2));
+    await act(async () => row_buttons()[0]?.click());
+    await waitFor(() =>
+      expect(document.querySelector("dialog")?.textContent).toContain(
+        "Automatic OD detection is configured for your account.",
+      ),
+    );
+    expect(document.querySelector("dialog")?.textContent).not.toContain(
+      "not configured for automatic OD detection",
     );
   });
 

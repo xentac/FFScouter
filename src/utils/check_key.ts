@@ -51,27 +51,24 @@ export class CheckKeyStatus {
     return result.result;
   };
 
-  is_premium = async (force: boolean = false): Promise<boolean | null> => {
-    try {
-      const status = await this.check_key_status(force);
-      if (!status) return null;
-      return status.is_premium;
-    } catch (err) {
-      log.warn("Failed to check premium status:", err);
-      return null;
-    }
-  };
+  is_premium = (force: boolean = false) => this.read_field("is_premium", force);
 
-  is_registered = async (force: boolean = false): Promise<boolean | null> => {
+  is_registered = (force: boolean = false) =>
+    this.read_field("is_registered", force);
+
+  auto_od_insurance_payouts = (force: boolean = false) =>
+    this.read_field("auto_od_insurance_payouts", force);
+
+  private async read_field(field: keyof FFCheckSuccess, force: boolean) {
     try {
       const status = await this.check_key_status(force);
       if (!status) return null;
-      return status.is_registered;
+      return status.auto_od_insurance_payouts ?? null;
     } catch (err) {
-      log.warn("Failed to check key registration status:", err);
+      log.warn(`Failed to read ${field} from the status check:`, err);
       return null;
     }
-  };
+  }
 
   clear = (): void => {
     this.storage.remove(CHECK_KEY);

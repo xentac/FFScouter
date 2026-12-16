@@ -175,6 +175,7 @@ export type FFCheckSuccess = {
   faction_id: number;
   faction_premium_expires_at: number;
   premium_entitlement_source: string;
+  auto_od_insurance_payouts: boolean;
 };
 
 export type FFApiCheckResponse =
