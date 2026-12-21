@@ -419,6 +419,14 @@ function setup_faction_features(membersList: HTMLElement) {
   );
 }
 
+// The roots that already have a load observer from monitor_member_list,
+// and the war lists that already have a descriptions observer. Faction
+// pages are hash-routed: process_page() re-runs on every navigation while
+// these elements stay in the DOM, so without this each click would add one
+// more observer to the same element (#137).
+const watched_member_roots = new WeakSet<HTMLElement>();
+const watched_war_lists = new WeakSet<Element>();
+
 const monitor_member_list = (
   root: HTMLElement = document.body,
   _dynamic = false,
@@ -433,12 +441,16 @@ const monitor_member_list = (
     // Check elements on page load dynamically
     apply_ff_members_list(root);
 
+    if (watched_member_roots.has(root)) return;
+    watched_member_roots.add(root);
+
     const loadObserver = new MutationObserver((mutations, obs) => {
       const foundList = root.classList.contains("members-list")
         ? root
         : (root.querySelector(".members-list") as HTMLElement);
       if (foundList) {
         obs.disconnect();
+        watched_member_roots.delete(root);
         setup_faction_features(foundList);
       } else {
         let shouldUpdate = false;
@@ -462,7 +474,10 @@ const monitor_member_list = (
     });
 
     loadObserver.observe(root, { childList: true, subtree: true });
-    cleanup_when_detached(root, () => loadObserver.disconnect());
+    cleanup_when_detached(root, () => {
+      loadObserver.disconnect();
+      watched_member_roots.delete(root);
+    });
   }
 };
 
@@ -631,43 +646,10 @@ const process_page = () => {
         return;
       }
       log.debug("Found faction_war_list_id");
-      const descriptions_observer = new MutationObserver(async (mutations) => {
-        // MutationObserver callbacks aren't awaited by the browser, so a
-        // rejection here would otherwise surface as an unhandled promise
-        // rejection instead of being routed through our logger.
-        try {
-          for (const mutation of mutations) {
-            for (const node of mutation.addedNodes) {
-              if (
-                node instanceof HTMLElement &&
-                node.classList.contains("descriptions")
-              ) {
-                log.debug(
-                  "Observed mutation that included adding descriptions",
-                  node,
-                );
-                // Set up war features serially: keeps each mutation's wait
-                // ordered and avoids spawning redundant waiters/setup work for
-                // one mutation batch.
-                // react-doctor-disable-next-line react-doctor/async-await-in-loop
-                const faction_war = await wait_for_element(
-                  ".faction-war",
-                  10_000,
-                );
-                if (faction_war instanceof HTMLElement) {
-                  setup_war_features(faction_war);
-                }
-              }
-            }
-          }
-        } catch (err) {
-          log.error(err);
-        }
-      });
-      descriptions_observer.observe(node, { childList: true });
-      log.debug(
-        `Set up descriptions observer on <${node.tagName.toLowerCase()}> .${[...node.classList].join(".")}`,
-      );
+      if (!watched_war_lists.has(node)) {
+        watched_war_lists.add(node);
+        watch_war_descriptions(node);
+      }
 
       const existing_descriptions = node.querySelector(".descriptions");
       if (existing_descriptions) {
@@ -685,6 +667,45 @@ const process_page = () => {
       log.error(err);
     });
 };
+
+// Sets up war features each time Torn adds the war descriptions to the war
+// list. process_page calls it once per war list element.
+function watch_war_descriptions(node: Element) {
+  const descriptions_observer = new MutationObserver(async (mutations) => {
+    // MutationObserver callbacks aren't awaited by the browser, so a
+    // rejection here would otherwise surface as an unhandled promise
+    // rejection instead of being routed through our logger.
+    try {
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          if (
+            node instanceof HTMLElement &&
+            node.classList.contains("descriptions")
+          ) {
+            log.debug(
+              "Observed mutation that included adding descriptions",
+              node,
+            );
+            // Set up war features serially: keeps each mutation's wait
+            // ordered and avoids spawning redundant waiters/setup work for
+            // one mutation batch.
+            // react-doctor-disable-next-line react-doctor/async-await-in-loop
+            const faction_war = await wait_for_element(".faction-war", 10_000);
+            if (faction_war instanceof HTMLElement) {
+              setup_war_features(faction_war);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      log.error(err);
+    }
+  });
+  descriptions_observer.observe(node, { childList: true });
+  log.debug(
+    `Set up descriptions observer on <${node.tagName.toLowerCase()}> .${[...node.classList].join(".")}`,
+  );
+}
 
 export function should_run_faction(): boolean {
   if (torn_page("factions", { step: "profile" })) {
