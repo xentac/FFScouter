@@ -1,7 +1,7 @@
 {
   "edition": "beta",
-  "version": "3.6-beta2",
-  "buildDate": "2026-12-22T19:09:32.983Z",
-  "sourceCommit": "1c28b70278fb0d6ba6d15e001f5e1ca8c959912d",
+  "version": "3.6-beta3",
+  "buildDate": "2026-12-22T23:05:34.404Z",
+  "sourceCommit": "793e5a4ef683af6a03e27a68d45f46a489b958c1",
   "sourceBranch": "DETACHED_HEAD"
 }
