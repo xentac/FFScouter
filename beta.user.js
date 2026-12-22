@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FF Scouter V2 beta
 // @namespace    xentac-beta
-// @version      3.6-beta1
+// @version      3.6-beta2
 // @author       xentac [3354782], MAVRI [2402357], rDacted [2670953], Weav3r [1853324], Glasnost [1844049]
 // @description  Shows the expected Fair Fight score against targets and faction war status
 // @license      GPLv3
@@ -138,6 +138,231 @@
 	function extract_last_updated(data) {
 		return resolve_estimate(data).last_updated;
 	}
+	function getIdbProxyableTypes() {
+		return idbProxyableTypes || (idbProxyableTypes = [
+			IDBIndex,
+			IDBObjectStore,
+			IDBCursor,
+			IDBDatabase,
+			IDBTransaction
+		]);
+	}
+	function getCursorAdvanceMethods() {
+		return cursorAdvanceMethods || (cursorAdvanceMethods = [
+			"advance",
+			"continue",
+			"continuePrimaryKey"
+		].map((method) => IDBCursor.prototype[method]));
+	}
+	function promisifyRequest(request) {
+		const promise = new Promise((resolve, reject) => {
+			const unlisten = () => {
+				request.removeEventListener("success", success);
+				request.removeEventListener("error", error);
+			};
+			const success = () => {
+				resolve(wrap(request.result));
+				unlisten();
+			};
+			const error = () => {
+				reject(request.error);
+				unlisten();
+			};
+			request.addEventListener("success", success);
+			request.addEventListener("error", error);
+		});
+		reverseTransformCache.set(promise, request);
+		return promise;
+	}
+	function cacheDonePromiseForTransaction(tx) {
+		if (transactionDoneMap.has(tx)) return;
+		const done = new Promise((resolve, reject) => {
+			const unlisten = () => {
+				tx.removeEventListener("complete", complete);
+				tx.removeEventListener("error", error);
+				tx.removeEventListener("abort", error);
+			};
+			const complete = () => {
+				resolve();
+				unlisten();
+			};
+			const error = () => {
+				reject(tx.error || new DOMException("AbortError", "AbortError"));
+				unlisten();
+			};
+			tx.addEventListener("complete", complete);
+			tx.addEventListener("error", error);
+			tx.addEventListener("abort", error);
+		});
+		transactionDoneMap.set(tx, done);
+	}
+	function replaceTraps(callback) {
+		idbProxyTraps = callback(idbProxyTraps);
+	}
+	function wrapFunction(func) {
+		if (getCursorAdvanceMethods().includes(func)) return function(...args) {
+			func.apply(unwrap(this), args);
+			return wrap(this.request);
+		};
+		return function(...args) {
+			return wrap(func.apply(unwrap(this), args));
+		};
+	}
+	function transformCachableValue(value) {
+		if (typeof value === "function") return wrapFunction(value);
+		if (value instanceof IDBTransaction) cacheDonePromiseForTransaction(value);
+		if (instanceOfAny(value, getIdbProxyableTypes())) return new Proxy(value, idbProxyTraps);
+		return value;
+	}
+	function wrap(value) {
+		if (value instanceof IDBRequest) return promisifyRequest(value);
+		if (transformCache.has(value)) return transformCache.get(value);
+		const newValue = transformCachableValue(value);
+		if (!Object.is(newValue, value)) {
+			transformCache.set(value, newValue);
+			reverseTransformCache.set(newValue, value);
+		}
+		return newValue;
+	}
+	function openDB(name, version, { blocked, upgrade, blocking, terminated } = {}) {
+		const request = indexedDB.open(name, version);
+		const openPromise = wrap(request);
+		if (upgrade) request.addEventListener("upgradeneeded", (event) => {
+			upgrade(wrap(request.result), event.oldVersion, event.newVersion, wrap(request.transaction), event);
+		});
+		if (blocked) request.addEventListener("blocked", (event) => blocked(event.oldVersion, event.newVersion, event));
+		openPromise.then((db) => {
+			if (terminated) db.addEventListener("close", () => terminated());
+			if (blocking) db.addEventListener("versionchange", (event) => blocking(event.oldVersion, event.newVersion, event));
+		}).catch(() => {});
+		return openPromise;
+	}
+	function deleteDB(name, { blocked } = {}) {
+		const request = indexedDB.deleteDatabase(name);
+		if (blocked) request.addEventListener("blocked", (event) => blocked(event.oldVersion, event));
+		return wrap(request).then(() => void 0);
+	}
+	function getMethod(target, prop) {
+		if (!(target instanceof IDBDatabase && !(prop in target) && typeof prop === "string")) return;
+		if (cachedMethods[prop]) return cachedMethods[prop];
+		const targetFuncName = prop.replace(/FromIndex$/, "");
+		const useIndex = prop !== targetFuncName;
+		const isWrite = writeMethods.includes(targetFuncName);
+		if (!(targetFuncName in (useIndex ? IDBIndex : IDBObjectStore).prototype) || !(isWrite || readMethods.includes(targetFuncName))) return;
+		const method = async function(storeName, ...args) {
+			const tx = this.transaction(storeName, isWrite ? "readwrite" : "readonly");
+			let target = tx.store;
+			if (useIndex) target = target.index(args.shift());
+			return (await Promise.all([target[targetFuncName](...args), isWrite && tx.done]))[0];
+		};
+		return cachedMethods[prop] = method;
+	}
+	async function* iterate(...args) {
+		let cursor = this;
+		if (!(cursor instanceof IDBCursor)) cursor = await cursor.openCursor(...args);
+		if (!cursor) return;
+		cursor = cursor;
+		const proxiedCursor = new Proxy(cursor, cursorIteratorTraps);
+		ittrProxiedCursorToOriginalProxy.set(proxiedCursor, cursor);
+		reverseTransformCache.set(proxiedCursor, unwrap(cursor));
+		while (cursor) {
+			yield proxiedCursor;
+			cursor = await (advanceResults.get(proxiedCursor) || cursor.continue());
+			advanceResults.delete(proxiedCursor);
+		}
+	}
+	function isIteratorProp(target, prop) {
+		return prop === Symbol.asyncIterator && instanceOfAny(target, [
+			IDBIndex,
+			IDBObjectStore,
+			IDBCursor
+		]) || prop === "iterate" && instanceOfAny(target, [IDBIndex, IDBObjectStore]);
+	}
+	var instanceOfAny;
+	var idbProxyableTypes;
+	var cursorAdvanceMethods;
+	var transactionDoneMap;
+	var transformCache;
+	var reverseTransformCache;
+	var idbProxyTraps;
+	var unwrap;
+	var readMethods;
+	var writeMethods;
+	var cachedMethods;
+	var advanceMethodProps;
+	var methodMap;
+	var advanceResults;
+	var ittrProxiedCursorToOriginalProxy;
+	var cursorIteratorTraps;
+	var init_build = __esmMin((() => {
+		instanceOfAny = (object, constructors) => constructors.some((c) => object instanceof c);
+		transactionDoneMap = new WeakMap();
+		transformCache = new WeakMap();
+		reverseTransformCache = new WeakMap();
+		idbProxyTraps = {
+			get(target, prop, receiver) {
+				if (target instanceof IDBTransaction) {
+					if (prop === "done") return transactionDoneMap.get(target);
+					if (prop === "store") return receiver.objectStoreNames[1] ? void 0 : receiver.objectStore(receiver.objectStoreNames[0]);
+				}
+				return wrap(target[prop]);
+			},
+			set(target, prop, value) {
+				target[prop] = value;
+				return true;
+			},
+			has(target, prop) {
+				if (target instanceof IDBTransaction && (prop === "done" || prop === "store")) return true;
+				return prop in target;
+			}
+		};
+		unwrap = (value) => reverseTransformCache.get(value);
+		readMethods = [
+			"get",
+			"getKey",
+			"getAll",
+			"getAllKeys",
+			"count"
+		];
+		writeMethods = [
+			"put",
+			"add",
+			"delete",
+			"clear"
+		];
+		cachedMethods = {};
+		replaceTraps((oldTraps) => ({
+			...oldTraps,
+			get: (target, prop, receiver) => getMethod(target, prop) || oldTraps.get(target, prop, receiver),
+			has: (target, prop) => !!getMethod(target, prop) || oldTraps.has(target, prop)
+		}));
+		advanceMethodProps = [
+			"advance",
+			"continue",
+			"continuePrimaryKey"
+		];
+		methodMap = {};
+		advanceResults = new WeakMap();
+		ittrProxiedCursorToOriginalProxy = new WeakMap();
+		cursorIteratorTraps = { get(target, prop) {
+			if (!advanceMethodProps.includes(prop)) return target[prop];
+			let cachedFunc = methodMap[prop];
+			if (!cachedFunc) cachedFunc = methodMap[prop] = function(...args) {
+				advanceResults.set(this, ittrProxiedCursorToOriginalProxy.get(this)[prop](...args));
+			};
+			return cachedFunc;
+		} };
+		replaceTraps((oldTraps) => ({
+			...oldTraps,
+			get(target, prop, receiver) {
+				if (isIteratorProp(target, prop)) return iterate;
+				return oldTraps.get(target, prop, receiver);
+			},
+			has(target, prop) {
+				return isIteratorProp(target, prop) || oldTraps.has(target, prop);
+			}
+		}));
+	}));
 	function isInPDA() {
 		return typeof window !== "undefined" && typeof window.PDA_httpGet === "function";
 	}
@@ -255,85 +480,315 @@
 		WHITESPACE_REGEX = /\s+/;
 		logger_default = new Logger("FFSV2", 0);
 	}));
-	var log$26;
-	var Time;
-	var Storage;
-	var storage_default;
-	var init_storage = __esmMin((() => {
+	var log$28;
+	var schedule_timeout;
+	var IDLE_CLOSE_MS;
+	var is_named;
+	var IdbDatabase;
+	var init_idb = __esmMin((() => {
+		init_build();
 		init_logger();
-		log$26 = logger_default.child("storage");
-		Time = function(Time) {
-			Time[Time["Seconds"] = 1e3] = "Seconds";
-			Time[Time["Minutes"] = 6e4] = "Minutes";
-			Time[Time["Hours"] = 36e5] = "Hours";
-			Time[Time["Days"] = 864e5] = "Days";
-			Time[Time["Weeks"] = 6048e5] = "Weeks";
-			Time[Time["Years"] = 31536e6] = "Years";
-			return Time;
-		}({});
-		Storage = class {
-			constructor(prefix) {
-				this.prefix = prefix;
-			}
-			set(key, value, expireConfig) {
-				try {
-					const item = {
-						value,
-						expiration: expireConfig ? Date.now() + expireConfig.amount * (expireConfig.unit || 6e4) : null
+		log$28 = logger_default.child("storage");
+		schedule_timeout = (fn, delay) => {
+			const timer = setTimeout(fn, delay);
+			return () => clearTimeout(timer);
+		};
+		IDLE_CLOSE_MS = 1e3;
+		is_named = (err, name) => typeof err === "object" && err !== null && err.name === name;
+		IdbDatabase = class {
+			constructor(name, options) {
+				this.db = null;
+				this.active_operations = 0;
+				this.cancel_close = null;
+				this.open_promise = null;
+				this.channel = null;
+				this.state = "CLOSED";
+				this.deletion_promise = null;
+				this.resolve_deletion = null;
+				this.listen = () => {
+					if (typeof BroadcastChannel === "undefined" || this.channel) return;
+					this.channel = new BroadcastChannel(`ffcache-channel-${this.name}`);
+					this.channel.onmessage = (event) => {
+						this.handle_broadcast(event.data);
 					};
-					localStorage.setItem(this.prefix + key, JSON.stringify(item));
-				} catch (error) {
-					log$26.error(`Error storing item '${key}':`, error);
-				}
-			}
-			get(key) {
-				try {
-					const itemStr = localStorage.getItem(this.prefix + key);
-					if (!itemStr) return null;
-					let item;
-					try {
-						item = JSON.parse(itemStr);
-					} catch {
-						item = null;
-					}
-					if (!item) {
-						log$26.warn(`Key '${key}' has invalid JSON in it.`);
-						this.remove(key);
-						return null;
-					}
-					if (item.expiration && Date.now() > item.expiration) {
-						this.remove(key);
-						log$26.debug(`Key ${key} has expired.`);
-						return null;
-					}
-					return item.value;
-				} catch (error) {
-					log$26.error(`Error retrieving item '${key}':`, error);
-					return null;
-				}
-			}
-			remove(key) {
-				try {
-					localStorage.removeItem(this.prefix + key);
-				} catch (error) {
-					log$26.error(`Error removing item [${key}]:`, error);
-				}
-			}
-			has(key) {
-				return this.get(key) !== null;
-			}
-			clearAll() {
-				try {
-					Object.keys(localStorage).filter((key) => key.startsWith(this.prefix)).forEach((key) => {
-						localStorage.removeItem(key);
+					if (typeof this.channel.unref === "function") this.channel.unref();
+				};
+				this.blocking = (currentVersion, blockedVersion, event) => {
+					log$28.debug(`Can't open ${blockedVersion} because ${currentVersion} is open. Closing.`);
+					this.close();
+					if (event?.target && typeof event.target.close === "function") event.target.close();
+				};
+				this.open_versioned = () => {
+					const migrations = this.migrations;
+					const version = this.version;
+					return openDB(this.name, version, {
+						upgrade(db, oldVersion, newVersion, transaction) {
+							log$28.info("Need to upgrade from", oldVersion, "to", newVersion);
+							for (let i = (oldVersion ?? 0) + 1; i <= version; i++) {
+								log$28.debug(`Migration: ${i}`);
+								const m = migrations.get(i);
+								if (m) m(db, transaction);
+								else log$28.debug(`Migration not found: ${i}`);
+								log$28.debug(`Migration complete: ${i}`);
+							}
+						},
+						blocking: this.blocking
 					});
-				} catch (error) {
-					log$26.error("Error clearing storage:", error);
-				}
+				};
+				this.open_existing = () => openDB(this.name, void 0, {
+					upgrade(_db, _oldVersion, _newVersion, transaction) {
+						transaction.done.catch(() => {});
+						transaction.abort();
+					},
+					blocking: this.blocking
+				});
+				this.open_db = async () => {
+					for (let attempt = 0;; attempt++) {
+						try {
+							return await this.open_versioned();
+						} catch (err) {
+							if (!is_named(err, "VersionError")) throw err;
+							log$28.info(`${this.name} is newer than version ${this.version}. Opening it at its own version.`);
+						}
+						try {
+							return await this.open_existing();
+						} catch (err) {
+							if (!is_named(err, "AbortError") || attempt > 0) throw err;
+							log$28.debug(`${this.name} went away before the second open. Retrying.`);
+						}
+					}
+				};
+				this.open = async () => {
+					if (this.db) return this.db;
+					if (this.open_promise !== null) return this.open_promise;
+					this.listen();
+					this.open_promise = (async () => {
+						try {
+							const db = await this.open_db();
+							this.db = db;
+							this.state = "OPEN";
+							return db;
+						} catch (err) {
+							log$28.error(`Could not open ${this.name}:`, err);
+							throw err;
+						} finally {
+							this.open_promise = null;
+						}
+					})();
+					return this.open_promise;
+				};
+				this.close = () => {
+					if (this.db) {
+						this.db.close();
+						this.db = null;
+					}
+					this.state = "CLOSED";
+				};
+				this.start_op = async () => {
+					if (this.state === "DELETING_LOCAL" || this.state === "DELETING_REMOTE") await this.wait_for_deletion_complete();
+					this.active_operations++;
+					if (this.cancel_close) {
+						this.cancel_close();
+						this.cancel_close = null;
+					}
+					try {
+						return await this.open();
+					} catch (err) {
+						this.end_op();
+						throw err;
+					}
+				};
+				this.end_op = () => {
+					this.active_operations = Math.max(0, this.active_operations - 1);
+					if (this.active_operations === 0) {
+						if (this.cancel_close) this.cancel_close();
+						this.cancel_close = this.schedule(() => {
+							this.close();
+							this.cancel_close = null;
+						}, IDLE_CLOSE_MS);
+					}
+				};
+				this.delete_db = async () => {
+					if (this.cancel_close) {
+						this.cancel_close();
+						this.cancel_close = null;
+					}
+					this.state = "DELETING_LOCAL";
+					this.channel?.postMessage({ type: "deleting" });
+					await this.wait_for_active_ops();
+					this.close();
+					try {
+						await deleteDB(this.name, { blocked: () => {
+							log$28.debug("deleteDB blocked callback called!");
+						} });
+						log$28.info(`Successfully deleted ${this.name} IndexedDB.`);
+					} finally {
+						this.channel?.postMessage({ type: "deleted" });
+						this.state = "CLOSED";
+						if (this.resolve_deletion) {
+							this.resolve_deletion();
+							this.resolve_deletion = null;
+							this.deletion_promise = null;
+						}
+						if (this.channel) {
+							this.channel.close();
+							this.channel = null;
+						}
+					}
+				};
+				this.handle_broadcast = (data) => {
+					if (data && typeof data === "object") {
+						if (data.type === "deleting") {
+							this.state = "DELETING_REMOTE";
+							if (!this.deletion_promise) this.deletion_promise = new Promise((resolve) => {
+								this.resolve_deletion = resolve;
+							});
+							this.close();
+						} else if (data.type === "deleted") {
+							this.state = "CLOSED";
+							if (this.resolve_deletion) {
+								this.resolve_deletion();
+								this.resolve_deletion = null;
+								this.deletion_promise = null;
+							}
+						}
+					}
+				};
+				this.wait_for_deletion_complete = async () => {
+					while (this.state === "DELETING_LOCAL" || this.state === "DELETING_REMOTE") if (this.deletion_promise !== null) await this.deletion_promise;
+					else await new Promise((resolve) => setTimeout(resolve, 10));
+				};
+				this.wait_for_active_ops = async () => {
+					if (this.open_promise !== null) try {
+						await this.open_promise;
+					} catch {}
+					while (this.active_operations > 0) await new Promise((resolve) => setTimeout(resolve, 10));
+				};
+				this.name = name;
+				this.version = options.version;
+				this.migrations = options.migrations;
+				this.schedule = options.schedule ?? schedule_timeout;
+				this.listen();
 			}
 		};
-		storage_default = new Storage("ffscouterv3.");
 	}));
+	function v2_get(key) {
+		return localStorage.getItem(V2_PREFIX + key);
+	}
+	function v3_has(key) {
+		return localStorage.getItem(V3_PREFIX + key) !== null;
+	}
+	function v3_set(key, value) {
+		localStorage.setItem(V3_PREFIX + key, JSON.stringify({
+			value,
+			expiration: null
+		}));
+	}
+	function migrate_bool(old_key, new_key) {
+		if (v3_has(new_key)) return;
+		const v = v2_get(old_key);
+		if (v !== null) v3_set(new_key, v === "true");
+	}
+	function migrate_string(old_key, new_key, valid) {
+		if (v3_has(new_key)) return;
+		const v = v2_get(old_key);
+		if (v !== null && valid.includes(v)) v3_set(new_key, v);
+	}
+	function migrate_float(old_key, new_key) {
+		if (v3_has(new_key)) return;
+		const v = v2_get(old_key);
+		if (v !== null) {
+			const n = Number.parseFloat(v);
+			if (Number.isFinite(n)) v3_set(new_key, n);
+		}
+	}
+	function run_migration() {
+		if (!v3_has("key")) {
+			const old_key = localStorage.getItem("limited_key");
+			if (old_key) v3_set("key", old_key);
+		}
+		migrate_bool("debug-logs", "debug_logs");
+		migrate_bool("ff-history-enabled", "ff_history_enabled");
+		migrate_bool("chain-button-enabled", "chain_button_enabled");
+		migrate_string("factions-col-display", "factions_col_display", [
+			"fair_fight",
+			"battle_stats",
+			"none"
+		]);
+		migrate_string("chain-link-type", "chain_link_type", ["attack", "profile"]);
+		migrate_string("chain-tab-type", "chain_tab_type", ["newtab", "sametab"]);
+		migrate_float("chain-ff-target", "chain_ff_target");
+		if (!v3_has("low_ff_range") && !v3_has("high_ff_range") && !v3_has("max_ff_range")) {
+			const raw = localStorage.getItem("ffscouterv2-ranges");
+			if (raw) try {
+				const { low, high, max } = JSON.parse(raw);
+				if (typeof low === "number") v3_set("low_ff_range", low);
+				if (typeof high === "number") v3_set("high_ff_range", high);
+				if (typeof max === "number") v3_set("max_ff_range", max);
+			} catch {}
+		}
+		if (!v3_has("faction_filter_state")) {
+			const sort_order = v2_get((v2_get("factions-col-display") ?? "battle_stats") === "fair_fight" ? "factions-ff-sort-order" : "factions-est-sort-order");
+			if (sort_order === "asc" || sort_order === "desc") v3_set("faction_filter_state", { sortBy: sort_order === "asc" ? "ff-asc" : "ff-desc" });
+		}
+	}
+	function clear_v2_data() {
+		localStorage.removeItem("limited_key");
+		const to_delete = Object.keys(localStorage).filter((k) => k.startsWith(V2_PREFIX));
+		for (const key of to_delete) localStorage.removeItem(key);
+		try {
+			indexedDB.deleteDatabase(V2_IDB_NAME);
+		} catch {}
+	}
+	var V2_PREFIX;
+	var V3_PREFIX;
+	var V2_IDB_NAME;
+	var init_migrate = __esmMin((() => {
+		V2_PREFIX = "ffscouterv2-";
+		V3_PREFIX = "ffsv3-config";
+		V2_IDB_NAME = "ffscouter-cache";
+	}));
+	function is_cached_targets(v) {
+		return is_object$1(v) && Array.isArray(v.targets) && v.targets.every((t) => is_object$1(t)) && is_finite_number(v.expiry) && (v.last_updated === void 0 || is_finite_number(v.last_updated)) && is_object$1(v.filters);
+	}
+	function read_setting(stored, key) {
+		const entry = spec_of(key);
+		if (stored.has(key)) {
+			const value = stored.get(key);
+			if (entry.valid(value)) return value;
+		}
+		if (entry.fallback_from !== void 0) return read_setting(stored, entry.fallback_from);
+		return entry.default;
+	}
+	function read_legacy_settings(prefix) {
+		const found = new Map();
+		for (const key of SETTING_KEYS) {
+			let raw;
+			try {
+				raw = localStorage.getItem(prefix + key);
+			} catch {
+				return found;
+			}
+			if (raw === null) continue;
+			let item;
+			try {
+				item = JSON.parse(raw);
+			} catch {
+				continue;
+			}
+			if (!is_object$1(item)) continue;
+			if (item.value === void 0) continue;
+			if (is_finite_number(item.expiration) && Date.now() > item.expiration) continue;
+			found.set(key, item.value);
+		}
+		return found;
+	}
+	function fire_updated() {
+		if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(UPDATED_EVENT));
+	}
+	var log$27;
+	var ChainLinkType;
+	var ChainTabType;
 	var WarQuickAttackAction;
 	var FactionsColDisplay;
 	var MiniProfileDisplay;
@@ -341,11 +796,44 @@
 	var GaugeMarkerJustify;
 	var ColorScheme;
 	var CONFIG_DEFAULTS;
+	var is_finite_number;
+	var is_boolean;
+	var is_string;
+	var is_string_array;
+	var is_nullable_number;
+	var is_object$1;
+	var CONFIG;
+	var spec;
+	var enum_spec;
+	var is_any;
+	var D;
+	var SCHEMA;
+	var SETTING_KEYS;
+	var spec_of;
+	var SETTINGS_STORE;
+	var MIGRATIONS_STORE;
+	var MIGRATIONS$1;
+	var DB_VERSION$1;
+	var LOCALSTORAGE_MIGRATION;
+	var UPDATED_EVENT;
+	var same_value;
 	var FFConfig;
 	var ffconfig;
 	var init_ffconfig = __esmMin((() => {
+		init_idb();
 		init_logger();
-		init_storage();
+		init_migrate();
+		log$27 = logger_default.child("config");
+		ChainLinkType = function(ChainLinkType) {
+			ChainLinkType["ATTACK"] = "attack";
+			ChainLinkType["PROFILE"] = "profile";
+			return ChainLinkType;
+		}({});
+		ChainTabType = function(ChainTabType) {
+			ChainTabType["NEWTAB"] = "newtab";
+			ChainTabType["SAMETAB"] = "sametab";
+			return ChainTabType;
+		}({});
 		WarQuickAttackAction = function(WarQuickAttackAction) {
 			WarQuickAttackAction["NEW_TAB"] = "new_tab";
 			WarQuickAttackAction["CURRENT"] = "current";
@@ -425,336 +913,622 @@
 			od_insurance_enabled: true,
 			bounty_attack_action: "new_tab"
 		};
+		is_finite_number = (v) => typeof v === "number" && Number.isFinite(v);
+		is_boolean = (v) => typeof v === "boolean";
+		is_string = (v) => typeof v === "string";
+		is_string_array = (v) => Array.isArray(v) && v.every(is_string);
+		is_nullable_number = (v) => v === null || is_finite_number(v);
+		is_object$1 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+		CONFIG = function(CONFIG) {
+			CONFIG["KEY"] = "key";
+			CONFIG["LOW_FF_RANGE"] = "low_ff_range";
+			CONFIG["HIGH_FF_RANGE"] = "high_ff_range";
+			CONFIG["MAX_FF_RANGE"] = "max_ff_range";
+			CONFIG["CHAIN_BUTTON_ENABLED"] = "chain_button_enabled";
+			CONFIG["CHAIN_LINK_TYPE"] = "chain_link_type";
+			CONFIG["CHAIN_TAB_TYPE"] = "chain_tab_type";
+			CONFIG["CHAIN_FF_TARGET"] = "chain_ff_target";
+			CONFIG["FF_HISTORY_ENABLED"] = "ff_history_enabled";
+			CONFIG["FACTIONS_COL_DISPLAY"] = "factions_col_display";
+			CONFIG["WAR_COL_DISPLAY"] = "war_col_display";
+			CONFIG["MINI_PROFILE_DISPLAY"] = "mini_profile_display";
+			CONFIG["DEBUG_LOGS"] = "debug_logs";
+			CONFIG["ANALYTICS_ENABLED"] = "analytics_enabled";
+			CONFIG["FACTION_FILTER_STATE"] = "faction_filter_state";
+			CONFIG["FACTION_FILTER_COLLAPSED"] = "faction_filter_collapsed";
+			CONFIG["WAR_FILTER_STATE"] = "war_filter_state";
+			CONFIG["WAR_FILTER_COLLAPSED"] = "war_filter_collapsed";
+			CONFIG["CHAIN_MIN_LEVEL"] = "chain_min_level";
+			CONFIG["CHAIN_MAX_LEVEL"] = "chain_max_level";
+			CONFIG["CHAIN_INACTIVE"] = "chain_inactive";
+			CONFIG["CHAIN_MIN_FF"] = "chain_min_ff";
+			CONFIG["CHAIN_MAX_FF"] = "chain_max_ff";
+			CONFIG["CHAIN_FACTIONLESS"] = "chain_factionless";
+			CONFIG["CHAIN_TARGETS"] = "chain_targets";
+			CONFIG["CHAIN_TARGET_INDEX"] = "chain_target_index";
+			CONFIG["GAUGE_MARKER_TYPE"] = "gauge_marker_type";
+			CONFIG["GAUGE_MARKER_SCALE"] = "gauge_marker_scale";
+			CONFIG["GAUGE_MARKER_BORDER_WIDTH"] = "gauge_marker_border_width";
+			CONFIG["GAUGE_MARKER_JUSTIFY"] = "gauge_marker_justify";
+			CONFIG["WAR_QUICK_ATTACK_ACTION"] = "war_quick_attack_action";
+			CONFIG["NETWORK_INTERCEPTION_ENABLED"] = "network_interception_enabled";
+			CONFIG["STATUS_ATTACK_LINKS_ENABLED"] = "status_attack_links_enabled";
+			CONFIG["DEBUG_DISABLE_PDA_HTTP"] = "debug_disable_pda_http";
+			CONFIG["DEBUG_FORCE_REACT_FALLBACK"] = "debug_force_react_fallback";
+			CONFIG["COLOR_SCHEME"] = "color_scheme";
+			CONFIG["CUSTOM_COLORS"] = "custom_colors";
+			CONFIG["SETTINGS_PANEL_OWN_PROFILE_ONLY"] = "settings_panel_own_profile_only";
+			CONFIG["FACTION_FILTER_ENABLED"] = "faction_filter_enabled";
+			CONFIG["WAR_FILTER_ENABLED"] = "war_filter_enabled";
+			CONFIG["STAT_DISTRIBUTION_BADGE_ENABLED"] = "stat_distribution_badge_enabled";
+			CONFIG["BOUNTY_BOARD_ENABLED"] = "bounty_board_enabled";
+			CONFIG["OD_INSURANCE_ENABLED"] = "od_insurance_enabled";
+			CONFIG["BOUNTY_ATTACK_ACTION"] = "bounty_attack_action";
+			return CONFIG;
+		}({});
+		spec = (default_value, valid, fallback_from) => ({
+			default: default_value,
+			valid,
+			fallback_from
+		});
+		enum_spec = (members, default_value) => spec(default_value, (v) => Object.values(members).includes(v));
+		is_any = (_v) => true;
+		D = CONFIG_DEFAULTS;
+		SCHEMA = {
+			["key"]: spec("", is_string),
+			["low_ff_range"]: spec(D.low_ff_range, is_finite_number),
+			["high_ff_range"]: spec(D.high_ff_range, is_finite_number),
+			["max_ff_range"]: spec(D.max_ff_range, is_finite_number),
+			["chain_button_enabled"]: spec(D.chain_button_enabled, is_boolean),
+			["chain_link_type"]: enum_spec(ChainLinkType, D.chain_link_type),
+			["chain_tab_type"]: enum_spec(ChainTabType, D.chain_tab_type),
+			["chain_ff_target"]: spec(D.chain_ff_target, is_finite_number),
+			["ff_history_enabled"]: spec(D.ff_history_enabled, is_boolean),
+			["factions_col_display"]: enum_spec(FactionsColDisplay, D.factions_col_display),
+			["war_col_display"]: enum_spec(FactionsColDisplay, D.war_col_display),
+			["mini_profile_display"]: enum_spec(MiniProfileDisplay, D.mini_profile_display),
+			["debug_logs"]: spec(D.debug_logs, is_boolean),
+			["analytics_enabled"]: spec(D.analytics_enabled, is_boolean),
+			["faction_filter_state"]: spec(null, is_any),
+			["faction_filter_collapsed"]: spec(false, is_boolean),
+			["war_filter_state"]: spec(null, is_any),
+			["war_filter_collapsed"]: spec(false, is_boolean),
+			["chain_min_level"]: spec(D.chain_min_level, is_nullable_number),
+			["chain_max_level"]: spec(D.chain_max_level, is_nullable_number),
+			["chain_inactive"]: spec(D.chain_inactive, is_boolean),
+			["chain_min_ff"]: spec(D.chain_min_ff, is_nullable_number),
+			["chain_max_ff"]: spec(D.chain_max_ff, is_finite_number, "chain_ff_target"),
+			["chain_factionless"]: spec(D.chain_factionless, is_boolean),
+			["chain_targets"]: spec(null, (v) => v === null || is_cached_targets(v)),
+			["chain_target_index"]: spec(0, is_finite_number),
+			["gauge_marker_type"]: enum_spec(GaugeMarkerType, D.gauge_marker_type),
+			["gauge_marker_scale"]: spec(D.gauge_marker_scale, is_finite_number),
+			["gauge_marker_border_width"]: spec(D.gauge_marker_border_width, is_finite_number),
+			["gauge_marker_justify"]: enum_spec(GaugeMarkerJustify, D.gauge_marker_justify),
+			["war_quick_attack_action"]: enum_spec(WarQuickAttackAction, D.war_quick_attack_action),
+			["network_interception_enabled"]: spec(D.network_interception_enabled, is_boolean),
+			["status_attack_links_enabled"]: spec(D.status_attack_links_enabled, is_boolean),
+			["debug_disable_pda_http"]: spec(D.debug_disable_pda_http, is_boolean),
+			["debug_force_react_fallback"]: spec(D.debug_force_react_fallback, is_boolean),
+			["color_scheme"]: enum_spec(ColorScheme, D.color_scheme),
+			["custom_colors"]: spec(D.custom_colors, (v) => v === null || is_string_array(v)),
+			["settings_panel_own_profile_only"]: spec(D.settings_panel_own_profile_only, is_boolean),
+			["faction_filter_enabled"]: spec(D.faction_filter_enabled, is_boolean),
+			["war_filter_enabled"]: spec(D.war_filter_enabled, is_boolean),
+			["stat_distribution_badge_enabled"]: spec(D.stat_distribution_badge_enabled, is_boolean),
+			["bounty_board_enabled"]: spec(D.bounty_board_enabled, is_boolean),
+			["od_insurance_enabled"]: spec(D.od_insurance_enabled, is_boolean),
+			["bounty_attack_action"]: enum_spec(WarQuickAttackAction, D.bounty_attack_action)
+		};
+		SETTING_KEYS = Object.values(CONFIG);
+		spec_of = (key) => SCHEMA[key];
+		SETTINGS_STORE = "settings";
+		MIGRATIONS_STORE = "migrations";
+		MIGRATIONS$1 = new Map([[1, (db) => {
+			db.createObjectStore(SETTINGS_STORE, { keyPath: "key" });
+			db.createObjectStore(MIGRATIONS_STORE, { keyPath: "id" });
+		}]]);
+		DB_VERSION$1 = 1;
+		LOCALSTORAGE_MIGRATION = "localstorage-settings";
+		UPDATED_EVENT = "ff-config-updated";
+		same_value = (a, b) => Object.is(a, b) || JSON.stringify(a) === JSON.stringify(b);
 		FFConfig = class {
-			constructor(name) {
-				this.name = name;
-				this.storage = new Storage(this.name);
-				logger_default.setLevel(this.debug_logs ? LogLevel.DEBUG : LogLevel.INFO);
+			constructor(db_name = "ffscouter-config", options = {}) {
+				this.channel = null;
+				this.values = new Map();
+				this.committed = new Map();
+				this.loaded = false;
+				this.load_promise = null;
+				this.warned_early_read = false;
+				this.change_count = 0;
+				this.changed_at = new Map();
+				this.load = () => {
+					this.load_promise ??= (async () => {
+						const started = this.change_count;
+						const stored = await this.fetch(true);
+						if (stored === null) log$27.error("Settings did not load. This tab uses the defaults.");
+						else this.apply_fetched(stored, started);
+						this.loaded = true;
+						this.apply_log_level();
+					})();
+					return this.load_promise;
+				};
+				this.reload = async () => {
+					if (!this.loaded) return;
+					const started = this.change_count;
+					const stored = await this.fetch(false);
+					if (stored === null) return;
+					const before = this.values;
+					this.apply_fetched(stored, started);
+					if (SETTING_KEYS.some((key) => before.has(key) !== this.values.has(key) || !same_value(before.get(key), this.values.get(key)))) {
+						this.apply_log_level();
+						fire_updated();
+					}
+				};
+				this.get = async (key) => {
+					await this.load();
+					return read_setting(this.values, key);
+				};
+				this.get_many = async (keys) => {
+					await this.load();
+					const out = {};
+					for (const key of keys) out[key] = read_setting(this.values, key);
+					return out;
+				};
+				this.get_all = async () => this.get_many(SETTING_KEYS);
+				this.update = async (patch) => {
+					const changes = [];
+					for (const [key, value] of Object.entries(patch)) if (value !== void 0) changes.push({
+						key,
+						value
+					});
+					if (changes.length === 0) return;
+					await this.write(changes, true);
+					fire_updated();
+				};
+				this.reset = async (keys) => {
+					const targets = keys ?? SETTING_KEYS.filter((key) => key !== "key");
+					if (targets.length === 0) return;
+					await this.write(targets.map((key) => ({ key })), true);
+					fire_updated();
+				};
+				this.write = (changes, notify) => {
+					const mine = new Map();
+					for (const change of changes) {
+						this.set_local(change);
+						mine.set(change.key, this.change_count);
+					}
+					this.apply_log_level(changes);
+					return this.commit(changes).then(() => {
+						this.set_committed(changes);
+						this.channel?.postMessage({
+							type: "settings",
+							changes,
+							notify
+						});
+					}, (err) => {
+						const reverted = [];
+						for (const { key } of changes) {
+							if (this.changed_at.get(key) !== mine.get(key)) continue;
+							const change = this.committed.has(key) ? {
+								key,
+								value: this.committed.get(key)
+							} : { key };
+							this.set_local(change);
+							reverted.push(change);
+						}
+						this.apply_log_level(reverted);
+						fire_updated();
+						throw err;
+					});
+				};
+				this.commit = async (changes) => {
+					const db = await this.idb.start_op();
+					try {
+						const tx = db.transaction(SETTINGS_STORE, "readwrite");
+						try {
+							for (const change of changes) ("value" in change ? tx.store.put({
+								key: change.key,
+								value: change.value
+							}) : tx.store.delete(change.key)).catch(() => {});
+						} catch (err) {
+							tx.done.catch(() => {});
+							tx.abort();
+							throw err;
+						}
+						await tx.done;
+					} finally {
+						this.idb.end_op();
+					}
+				};
+				this.receive = (data) => {
+					if (!is_object$1(data)) return;
+					if (data.type !== "settings" || !Array.isArray(data.changes)) return;
+					const changes = data.changes.filter((c) => is_object$1(c) && typeof c.key === "string");
+					for (const change of changes) this.set_local(change);
+					this.set_committed(changes);
+					this.apply_log_level(changes);
+					if (data.notify !== false) fire_updated();
+				};
+				this.fetch = async (migrate) => {
+					let db;
+					try {
+						db = await this.idb.start_op();
+					} catch {
+						return null;
+					}
+					try {
+						let records;
+						if (migrate) {
+							const tx = db.transaction([SETTINGS_STORE, MIGRATIONS_STORE], "readwrite");
+							if (await tx.objectStore(MIGRATIONS_STORE).get("localstorage-settings") === void 0) {
+								const settings = tx.objectStore(SETTINGS_STORE);
+								const present = new Set(await settings.getAllKeys());
+								for (const [key, value] of this.legacy_settings()) if (!present.has(key)) settings.put({
+									key,
+									value
+								}).catch(() => {});
+								tx.objectStore(MIGRATIONS_STORE).put({
+									id: LOCALSTORAGE_MIGRATION,
+									at: Date.now()
+								}).catch(() => {});
+								log$27.info("Copied the Settings from localStorage.");
+							}
+							records = await tx.objectStore(SETTINGS_STORE).getAll();
+							await tx.done;
+						} else records = await db.getAll(SETTINGS_STORE);
+						return new Map(records.map((r) => [r.key, r.value]));
+					} catch (err) {
+						log$27.error("Could not read the Settings:", err);
+						return null;
+					} finally {
+						this.idb.end_op();
+					}
+				};
+				this.legacy_prefix = options.legacy_prefix ?? "ffsv3-config";
+				this.idb = new IdbDatabase(db_name, {
+					version: DB_VERSION$1,
+					migrations: MIGRATIONS$1,
+					schedule: options.schedule
+				});
+				if (typeof BroadcastChannel !== "undefined") {
+					this.channel = new BroadcastChannel(`ffconfig-channel-${db_name}`);
+					this.channel.onmessage = (event) => this.receive(event.data);
+					if (typeof this.channel.unref === "function") this.channel.unref();
+				}
+				if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => {
+					if (document.visibilityState === "visible") this.reload();
+				});
+			}
+			read(key) {
+				if (!this.loaded && !this.warned_early_read && !this.values.has(key)) {
+					this.warned_early_read = true;
+					log$27.warn(`Setting ${key} was read before the Settings loaded.`);
+				}
+				return read_setting(this.values, key);
+			}
+			write_sync(patch) {
+				const changes = Object.entries(patch).map(([key, value]) => ({
+					key,
+					value
+				}));
+				this.write(changes, false).catch((err) => {
+					log$27.error("A Setting was not saved:", err);
+				});
+			}
+			set_local(change) {
+				if ("value" in change) this.values.set(change.key, change.value);
+				else this.values.delete(change.key);
+				this.change_count++;
+				this.changed_at.set(change.key, this.change_count);
+			}
+			legacy_settings() {
+				try {
+					run_migration();
+				} catch (err) {
+					log$27.error("The v2 Settings migration failed:", err);
+				}
+				return read_legacy_settings(this.legacy_prefix);
+			}
+			set_committed(changes) {
+				for (const change of changes) if ("value" in change) this.committed.set(change.key, change.value);
+				else this.committed.delete(change.key);
+			}
+			apply_fetched(stored, started) {
+				this.committed = new Map(stored);
+				for (const [key, at] of this.changed_at) {
+					if (at <= started) continue;
+					if (this.values.has(key)) stored.set(key, this.values.get(key));
+					else stored.delete(key);
+				}
+				this.values = stored;
+			}
+			apply_log_level(changes) {
+				if (changes?.every((c) => c.key !== "debug_logs")) return;
+				logger_default.setLevel(read_setting(this.values, "debug_logs") ? LogLevel.DEBUG : LogLevel.INFO);
 			}
 			get key() {
-				return this.storage.get("key") ?? "";
+				return this.read("key");
 			}
-			set key(key) {
-				this.storage.set("key", key);
+			set key(value) {
+				this.write_sync({ key: value });
 			}
 			get low_ff_range() {
-				return this.storage.get("low_ff_range") ?? CONFIG_DEFAULTS.low_ff_range;
+				return this.read("low_ff_range");
 			}
-			set low_ff_range(val) {
-				this.storage.set("low_ff_range", val);
+			set low_ff_range(value) {
+				this.write_sync({ low_ff_range: value });
 			}
 			get high_ff_range() {
-				return this.storage.get("high_ff_range") ?? CONFIG_DEFAULTS.high_ff_range;
+				return this.read("high_ff_range");
 			}
-			set high_ff_range(val) {
-				this.storage.set("high_ff_range", val);
+			set high_ff_range(value) {
+				this.write_sync({ high_ff_range: value });
 			}
 			get max_ff_range() {
-				return this.storage.get("max_ff_range") ?? CONFIG_DEFAULTS.max_ff_range;
+				return this.read("max_ff_range");
 			}
-			set max_ff_range(val) {
-				this.storage.set("max_ff_range", val);
+			set max_ff_range(value) {
+				this.write_sync({ max_ff_range: value });
 			}
 			get chain_button_enabled() {
-				return this.storage.get("chain_button_enabled") ?? CONFIG_DEFAULTS.chain_button_enabled;
+				return this.read("chain_button_enabled");
 			}
-			set chain_button_enabled(val) {
-				this.storage.set("chain_button_enabled", val);
+			set chain_button_enabled(value) {
+				this.write_sync({ chain_button_enabled: value });
 			}
 			get chain_link_type() {
-				return this.storage.get("chain_link_type") ?? CONFIG_DEFAULTS.chain_link_type;
+				return this.read("chain_link_type");
 			}
-			set chain_link_type(val) {
-				this.storage.set("chain_link_type", val);
+			set chain_link_type(value) {
+				this.write_sync({ chain_link_type: value });
 			}
 			get chain_tab_type() {
-				return this.storage.get("chain_tab_type") ?? CONFIG_DEFAULTS.chain_tab_type;
+				return this.read("chain_tab_type");
 			}
-			set chain_tab_type(val) {
-				this.storage.set("chain_tab_type", val);
-			}
-			get war_quick_attack_action() {
-				return this.storage.get("war_quick_attack_action") ?? CONFIG_DEFAULTS.war_quick_attack_action;
-			}
-			set war_quick_attack_action(val) {
-				this.storage.set("war_quick_attack_action", val);
+			set chain_tab_type(value) {
+				this.write_sync({ chain_tab_type: value });
 			}
 			get chain_ff_target() {
-				return this.storage.get("chain_ff_target") ?? CONFIG_DEFAULTS.chain_ff_target;
+				return this.read("chain_ff_target");
 			}
-			set chain_ff_target(val) {
-				this.storage.set("chain_ff_target", val);
-			}
-			get chain_min_level() {
-				return this.storage.get("chain_min_level") ?? CONFIG_DEFAULTS.chain_min_level;
-			}
-			set chain_min_level(val) {
-				if (val === null) this.storage.remove("chain_min_level");
-				else this.storage.set("chain_min_level", val);
-			}
-			get chain_max_level() {
-				return this.storage.get("chain_max_level") ?? CONFIG_DEFAULTS.chain_max_level;
-			}
-			set chain_max_level(val) {
-				if (val === null) this.storage.remove("chain_max_level");
-				else this.storage.set("chain_max_level", val);
-			}
-			get chain_inactive() {
-				return this.storage.get("chain_inactive") ?? CONFIG_DEFAULTS.chain_inactive;
-			}
-			set chain_inactive(val) {
-				this.storage.set("chain_inactive", val);
-			}
-			get chain_min_ff() {
-				return this.storage.get("chain_min_ff") ?? CONFIG_DEFAULTS.chain_min_ff;
-			}
-			set chain_min_ff(val) {
-				if (val === null) this.storage.remove("chain_min_ff");
-				else this.storage.set("chain_min_ff", val);
-			}
-			get chain_max_ff() {
-				return this.storage.get("chain_max_ff") ?? this.storage.get("chain_ff_target") ?? CONFIG_DEFAULTS.chain_max_ff;
-			}
-			set chain_max_ff(val) {
-				this.storage.set("chain_max_ff", val);
-				this.storage.set("chain_ff_target", val);
-			}
-			get chain_factionless() {
-				return this.storage.get("chain_factionless") ?? CONFIG_DEFAULTS.chain_factionless;
-			}
-			set chain_factionless(val) {
-				this.storage.set("chain_factionless", val);
+			set chain_ff_target(value) {
+				this.write_sync({ chain_ff_target: value });
 			}
 			get ff_history_enabled() {
-				return this.storage.get("ff_history_enabled") ?? CONFIG_DEFAULTS.ff_history_enabled;
+				return this.read("ff_history_enabled");
 			}
-			set ff_history_enabled(val) {
-				this.storage.set("ff_history_enabled", val);
+			set ff_history_enabled(value) {
+				this.write_sync({ ff_history_enabled: value });
 			}
 			get factions_col_display() {
-				return this.storage.get("factions_col_display") ?? CONFIG_DEFAULTS.factions_col_display;
+				return this.read("factions_col_display");
 			}
-			set factions_col_display(val) {
-				this.storage.set("factions_col_display", val);
+			set factions_col_display(value) {
+				this.write_sync({ factions_col_display: value });
 			}
 			get war_col_display() {
-				return this.storage.get("war_col_display") ?? CONFIG_DEFAULTS.war_col_display;
+				return this.read("war_col_display");
 			}
-			set war_col_display(val) {
-				this.storage.set("war_col_display", val);
+			set war_col_display(value) {
+				this.write_sync({ war_col_display: value });
 			}
 			get mini_profile_display() {
-				return this.storage.get("mini_profile_display") ?? CONFIG_DEFAULTS.mini_profile_display;
+				return this.read("mini_profile_display");
 			}
-			set mini_profile_display(val) {
-				this.storage.set("mini_profile_display", val);
+			set mini_profile_display(value) {
+				this.write_sync({ mini_profile_display: value });
 			}
 			get debug_logs() {
-				return this.storage.get("debug_logs") ?? CONFIG_DEFAULTS.debug_logs;
+				return this.read("debug_logs");
 			}
-			set debug_logs(val) {
-				this.storage.set("debug_logs", val);
-				logger_default.setLevel(val ? LogLevel.DEBUG : LogLevel.INFO);
+			set debug_logs(value) {
+				this.write_sync({ debug_logs: value });
 			}
 			get analytics_enabled() {
-				return this.storage.get("analytics_enabled") ?? CONFIG_DEFAULTS.analytics_enabled;
+				return this.read("analytics_enabled");
 			}
-			set analytics_enabled(val) {
-				this.storage.set("analytics_enabled", val);
-			}
-			get network_interception_enabled() {
-				return this.storage.get("network_interception_enabled") ?? CONFIG_DEFAULTS.network_interception_enabled;
-			}
-			set network_interception_enabled(val) {
-				this.storage.set("network_interception_enabled", val);
-			}
-			get status_attack_links_enabled() {
-				return this.storage.get("status_attack_links_enabled") ?? CONFIG_DEFAULTS.status_attack_links_enabled;
-			}
-			set status_attack_links_enabled(val) {
-				this.storage.set("status_attack_links_enabled", val);
-			}
-			get settings_panel_own_profile_only() {
-				return this.storage.get("settings_panel_own_profile_only") ?? CONFIG_DEFAULTS.settings_panel_own_profile_only;
-			}
-			set settings_panel_own_profile_only(val) {
-				this.storage.set("settings_panel_own_profile_only", val);
-			}
-			get faction_filter_enabled() {
-				return this.storage.get("faction_filter_enabled") ?? CONFIG_DEFAULTS.faction_filter_enabled;
-			}
-			set faction_filter_enabled(val) {
-				this.storage.set("faction_filter_enabled", val);
-			}
-			get war_filter_enabled() {
-				return this.storage.get("war_filter_enabled") ?? CONFIG_DEFAULTS.war_filter_enabled;
-			}
-			set war_filter_enabled(val) {
-				this.storage.set("war_filter_enabled", val);
-			}
-			get stat_distribution_badge_enabled() {
-				return this.storage.get("stat_distribution_badge_enabled") ?? CONFIG_DEFAULTS.stat_distribution_badge_enabled;
-			}
-			set stat_distribution_badge_enabled(val) {
-				this.storage.set("stat_distribution_badge_enabled", val);
-			}
-			get bounty_board_enabled() {
-				return this.storage.get("bounty_board_enabled") ?? CONFIG_DEFAULTS.bounty_board_enabled;
-			}
-			set bounty_board_enabled(val) {
-				this.storage.set("bounty_board_enabled", val);
-			}
-			get od_insurance_enabled() {
-				return this.storage.get("od_insurance_enabled") ?? CONFIG_DEFAULTS.od_insurance_enabled;
-			}
-			set od_insurance_enabled(val) {
-				this.storage.set("od_insurance_enabled", val);
-			}
-			get bounty_attack_action() {
-				return this.storage.get("bounty_attack_action") ?? CONFIG_DEFAULTS.bounty_attack_action;
-			}
-			set bounty_attack_action(val) {
-				this.storage.set("bounty_attack_action", val);
-			}
-			get debug_disable_pda_http() {
-				return this.storage.get("debug_disable_pda_http") ?? CONFIG_DEFAULTS.debug_disable_pda_http;
-			}
-			set debug_disable_pda_http(val) {
-				this.storage.set("debug_disable_pda_http", val);
-			}
-			get debug_force_react_fallback() {
-				return this.storage.get("debug_force_react_fallback") ?? CONFIG_DEFAULTS.debug_force_react_fallback;
-			}
-			set debug_force_react_fallback(val) {
-				this.storage.set("debug_force_react_fallback", val);
-			}
-			get gauge_marker_type() {
-				return this.storage.get("gauge_marker_type") ?? CONFIG_DEFAULTS.gauge_marker_type;
-			}
-			set gauge_marker_type(val) {
-				this.storage.set("gauge_marker_type", val);
-			}
-			get gauge_marker_scale() {
-				return this.storage.get("gauge_marker_scale") ?? CONFIG_DEFAULTS.gauge_marker_scale;
-			}
-			set gauge_marker_scale(val) {
-				this.storage.set("gauge_marker_scale", val);
-			}
-			get gauge_marker_border_width() {
-				return this.storage.get("gauge_marker_border_width") ?? CONFIG_DEFAULTS.gauge_marker_border_width;
-			}
-			set gauge_marker_border_width(val) {
-				this.storage.set("gauge_marker_border_width", val);
-			}
-			get gauge_marker_justify() {
-				return this.storage.get("gauge_marker_justify") ?? CONFIG_DEFAULTS.gauge_marker_justify;
-			}
-			set gauge_marker_justify(val) {
-				this.storage.set("gauge_marker_justify", val);
-			}
-			get color_scheme() {
-				return this.storage.get("color_scheme") ?? CONFIG_DEFAULTS.color_scheme;
-			}
-			set color_scheme(val) {
-				this.storage.set("color_scheme", val);
-			}
-			get custom_colors() {
-				return this.storage.get("custom_colors") ?? CONFIG_DEFAULTS.custom_colors;
-			}
-			set custom_colors(val) {
-				if (val === null) this.storage.remove("custom_colors");
-				else this.storage.set("custom_colors", val);
+			set analytics_enabled(value) {
+				this.write_sync({ analytics_enabled: value });
 			}
 			get faction_filter_state() {
-				return this.storage.get("faction_filter_state") ?? null;
+				return this.read("faction_filter_state");
 			}
-			set faction_filter_state(val) {
-				this.storage.set("faction_filter_state", val);
+			set faction_filter_state(value) {
+				this.write_sync({ faction_filter_state: value });
 			}
 			get faction_filter_collapsed() {
-				return this.storage.get("faction_filter_collapsed") ?? false;
+				return this.read("faction_filter_collapsed");
 			}
-			set faction_filter_collapsed(val) {
-				this.storage.set("faction_filter_collapsed", val);
+			set faction_filter_collapsed(value) {
+				this.write_sync({ faction_filter_collapsed: value });
 			}
 			get war_filter_state() {
-				return this.storage.get("war_filter_state") ?? null;
+				return this.read("war_filter_state");
 			}
-			set war_filter_state(val) {
-				this.storage.set("war_filter_state", val);
+			set war_filter_state(value) {
+				this.write_sync({ war_filter_state: value });
 			}
 			get war_filter_collapsed() {
-				return this.storage.get("war_filter_collapsed") ?? false;
+				return this.read("war_filter_collapsed");
 			}
-			set war_filter_collapsed(val) {
-				this.storage.set("war_filter_collapsed", val);
+			set war_filter_collapsed(value) {
+				this.write_sync({ war_filter_collapsed: value });
+			}
+			get chain_min_level() {
+				return this.read("chain_min_level");
+			}
+			set chain_min_level(value) {
+				this.write_sync({ chain_min_level: value });
+			}
+			get chain_max_level() {
+				return this.read("chain_max_level");
+			}
+			set chain_max_level(value) {
+				this.write_sync({ chain_max_level: value });
+			}
+			get chain_inactive() {
+				return this.read("chain_inactive");
+			}
+			set chain_inactive(value) {
+				this.write_sync({ chain_inactive: value });
+			}
+			get chain_min_ff() {
+				return this.read("chain_min_ff");
+			}
+			set chain_min_ff(value) {
+				this.write_sync({ chain_min_ff: value });
+			}
+			get chain_max_ff() {
+				return this.read("chain_max_ff");
+			}
+			set chain_max_ff(value) {
+				this.write_sync({
+					chain_max_ff: value,
+					chain_ff_target: value
+				});
+			}
+			get chain_factionless() {
+				return this.read("chain_factionless");
+			}
+			set chain_factionless(value) {
+				this.write_sync({ chain_factionless: value });
 			}
 			get chain_targets() {
-				return this.storage.get("chain_targets");
+				return this.read("chain_targets");
 			}
-			set chain_targets(val) {
-				if (val === null) this.storage.remove("chain_targets");
-				else this.storage.set("chain_targets", val);
+			set chain_targets(value) {
+				this.write_sync({ chain_targets: value });
 			}
 			get chain_target_index() {
-				return this.storage.get("chain_target_index") ?? 0;
+				return this.read("chain_target_index");
 			}
-			set chain_target_index(val) {
-				this.storage.set("chain_target_index", val);
+			set chain_target_index(value) {
+				this.write_sync({ chain_target_index: value });
 			}
-			reset() {
-				this.storage.remove("low_ff_range");
-				this.storage.remove("high_ff_range");
-				this.storage.remove("max_ff_range");
-				this.storage.remove("chain_button_enabled");
-				this.storage.remove("chain_link_type");
-				this.storage.remove("chain_tab_type");
-				this.storage.remove("chain_ff_target");
-				this.storage.remove("ff_history_enabled");
-				this.storage.remove("factions_col_display");
-				this.storage.remove("war_col_display");
-				this.storage.remove("mini_profile_display");
-				this.storage.remove("debug_logs");
-				this.storage.remove("analytics_enabled");
-				this.storage.remove("network_interception_enabled");
-				this.storage.remove("faction_filter_state");
-				this.storage.remove("faction_filter_collapsed");
-				this.storage.remove("war_filter_state");
-				this.storage.remove("war_filter_collapsed");
-				this.storage.remove("chain_min_level");
-				this.storage.remove("chain_max_level");
-				this.storage.remove("chain_inactive");
-				this.storage.remove("chain_min_ff");
-				this.storage.remove("chain_max_ff");
-				this.storage.remove("chain_factionless");
-				this.storage.remove("chain_targets");
-				this.storage.remove("chain_target_index");
-				this.storage.remove("gauge_marker_type");
-				this.storage.remove("gauge_marker_scale");
-				this.storage.remove("gauge_marker_border_width");
-				this.storage.remove("gauge_marker_justify");
-				this.storage.remove("war_quick_attack_action");
-				this.storage.remove("status_attack_links_enabled");
-				this.storage.remove("debug_disable_pda_http");
-				this.storage.remove("debug_force_react_fallback");
-				this.storage.remove("color_scheme");
-				this.storage.remove("custom_colors");
-				this.storage.remove("settings_panel_own_profile_only");
-				this.storage.remove("faction_filter_enabled");
-				this.storage.remove("war_filter_enabled");
-				this.storage.remove("stat_distribution_badge_enabled");
-				this.storage.remove("bounty_board_enabled");
-				this.storage.remove("od_insurance_enabled");
-				this.storage.remove("bounty_attack_action");
+			get gauge_marker_type() {
+				return this.read("gauge_marker_type");
+			}
+			set gauge_marker_type(value) {
+				this.write_sync({ gauge_marker_type: value });
+			}
+			get gauge_marker_scale() {
+				return this.read("gauge_marker_scale");
+			}
+			set gauge_marker_scale(value) {
+				this.write_sync({ gauge_marker_scale: value });
+			}
+			get gauge_marker_border_width() {
+				return this.read("gauge_marker_border_width");
+			}
+			set gauge_marker_border_width(value) {
+				this.write_sync({ gauge_marker_border_width: value });
+			}
+			get gauge_marker_justify() {
+				return this.read("gauge_marker_justify");
+			}
+			set gauge_marker_justify(value) {
+				this.write_sync({ gauge_marker_justify: value });
+			}
+			get war_quick_attack_action() {
+				return this.read("war_quick_attack_action");
+			}
+			set war_quick_attack_action(value) {
+				this.write_sync({ war_quick_attack_action: value });
+			}
+			get network_interception_enabled() {
+				return this.read("network_interception_enabled");
+			}
+			set network_interception_enabled(value) {
+				this.write_sync({ network_interception_enabled: value });
+			}
+			get status_attack_links_enabled() {
+				return this.read("status_attack_links_enabled");
+			}
+			set status_attack_links_enabled(value) {
+				this.write_sync({ status_attack_links_enabled: value });
+			}
+			get debug_disable_pda_http() {
+				return this.read("debug_disable_pda_http");
+			}
+			set debug_disable_pda_http(value) {
+				this.write_sync({ debug_disable_pda_http: value });
+			}
+			get debug_force_react_fallback() {
+				return this.read("debug_force_react_fallback");
+			}
+			set debug_force_react_fallback(value) {
+				this.write_sync({ debug_force_react_fallback: value });
+			}
+			get color_scheme() {
+				return this.read("color_scheme");
+			}
+			set color_scheme(value) {
+				this.write_sync({ color_scheme: value });
+			}
+			get custom_colors() {
+				return this.read("custom_colors");
+			}
+			set custom_colors(value) {
+				this.write_sync({ custom_colors: value });
+			}
+			get settings_panel_own_profile_only() {
+				return this.read("settings_panel_own_profile_only");
+			}
+			set settings_panel_own_profile_only(value) {
+				this.write_sync({ settings_panel_own_profile_only: value });
+			}
+			get faction_filter_enabled() {
+				return this.read("faction_filter_enabled");
+			}
+			set faction_filter_enabled(value) {
+				this.write_sync({ faction_filter_enabled: value });
+			}
+			get war_filter_enabled() {
+				return this.read("war_filter_enabled");
+			}
+			set war_filter_enabled(value) {
+				this.write_sync({ war_filter_enabled: value });
+			}
+			get stat_distribution_badge_enabled() {
+				return this.read("stat_distribution_badge_enabled");
+			}
+			set stat_distribution_badge_enabled(value) {
+				this.write_sync({ stat_distribution_badge_enabled: value });
+			}
+			get bounty_board_enabled() {
+				return this.read("bounty_board_enabled");
+			}
+			set bounty_board_enabled(value) {
+				this.write_sync({ bounty_board_enabled: value });
+			}
+			get od_insurance_enabled() {
+				return this.read("od_insurance_enabled");
+			}
+			set od_insurance_enabled(value) {
+				this.write_sync({ od_insurance_enabled: value });
+			}
+			get bounty_attack_action() {
+				return this.read("bounty_attack_action");
+			}
+			set bounty_attack_action(value) {
+				this.write_sync({ bounty_attack_action: value });
 			}
 		};
-		ffconfig = new FFConfig("ffsv3-config");
+		ffconfig = new FFConfig("ffscouter-config");
 	}));
 	init_ffconfig();
 	var DAY = 86400;
 	var OLD_ESTIMATE_INTERVAL = 14 * DAY;
 	var AGE_PHRASE_PREFIX_REGEX = /^\((.*) old\)$/;
-	var SUFFIX_NUMBER_REGEX = /^([\d.,]+)\s*([kmbt])?$/;
+	var SUFFIX_NUMBER_REGEX = /^(\d{1,3}(?:,\d{3})+|\d*)(?:\.(\d+))?\s*([kmbt])?$/;
+	var SUFFIX_EXPONENT = {
+		k: 3,
+		m: 6,
+		b: 9,
+		t: 12
+	};
+	var DURATION_REGEX = new RegExp(`^(?:\\d+(?:\\.\\d+)?\\s*(?:years?|yrs?|y|months?|mos?|mths?|weeks?|wks?|w|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])\\s*)+$|^\\d+(?:\\.\\d+)?$`);
 	function get_source_marker(source) {
 		switch (source) {
 			case "spies": return {
@@ -1036,48 +1810,51 @@
 		const max_ff = ffconfig.max_ff_range;
 		const low_mid_percent = 33;
 		const mid_high_percent = 66;
-		const ff_lower = Math.min(extract_ff(d), max_ff);
+		const ff_lower = Math.min(Math.max(extract_ff(d), 1), max_ff);
 		let percent;
 		if (ff_lower < low_ff) percent = (ff_lower - 1) / (low_ff - 1) * low_mid_percent;
 		else if (ff_lower < high_ff) percent = (ff_lower - low_ff) / (high_ff - low_ff) * 33 + low_mid_percent;
 		else percent = (ff_lower - high_ff) / (max_ff - high_ff) * 34 + mid_high_percent;
-		return percent;
+		return Math.min(Math.max(percent, 0), 100);
 	}
 	function format_timestamp(ts) {
 		const d = new Date(ts * 1e3);
 		return `${d.getHours() < 10 ? "0" : ""}${d.getHours()}:${d.getMinutes() < 10 ? "0" : ""}${d.getMinutes()}:${d.getSeconds() < 10 ? "0" : ""}${d.getSeconds()} - ${d.getDate() < 10 ? "0" : ""}${d.getDate()}/${d.getMonth() + 1 < 10 ? "0" : ""}${d.getMonth() + 1}/${d.getFullYear() - 2e3}`;
 	}
 	function parse_suffix_number(valStr) {
-		const trimmed = valStr.trim().toLowerCase();
-		if (!trimmed) return null;
-		const match = trimmed.match(SUFFIX_NUMBER_REGEX);
+		const match = valStr.trim().toLowerCase().match(SUFFIX_NUMBER_REGEX);
 		if (!match) return null;
-		const matchStr = match[1];
-		if (!matchStr) return null;
-		const num = Number(matchStr.replace(/,/g, ""));
-		if (Number.isNaN(num)) return null;
-		const suffix = match[2];
-		if (!suffix) return num;
-		return num * ({
-			k: 1e3,
-			m: 1e6,
-			b: 1e9,
-			t: 0xe8d4a51000
-		}[suffix] ?? 1);
+		const [, whole = "", fraction, suffix] = match;
+		if (!whole && !fraction) return null;
+		const exponent = suffix ? SUFFIX_EXPONENT[suffix] ?? 0 : 0;
+		const num = Number(`${whole.replace(/,/g, "") || "0"}.${fraction ?? "0"}e${exponent}`);
+		return Number.isFinite(num) ? num : null;
 	}
 	function format_suffix_number(n) {
-		for (const [divisor, suffix] of [
+		const units = [
 			[0xe8d4a51000, "t"],
 			[1e9, "b"],
 			[1e6, "m"],
 			[1e3, "k"]
-		]) if (Math.abs(n) >= divisor) return `${Math.round(n / divisor * 100) / 100}${suffix}`;
+		];
+		const round = (value) => Math.round(value * 100) / 100;
+		let larger;
+		for (const unit of units) {
+			const [divisor, suffix] = unit;
+			if (Math.abs(n) >= divisor) {
+				const scaled = round(n / divisor);
+				if (Math.abs(scaled) < 1e3 || !larger) return `${scaled}${suffix}`;
+				return `${round(n / larger[0])}${larger[1]}`;
+			}
+			larger = unit;
+		}
 		return `${n}`;
 	}
 	function parse_duration_to_seconds(valStr) {
-		const trimmed = valStr.trim();
-		if (!trimmed) return null;
-		return parse(trimmed, "s");
+		const trimmed = valStr.trim().toLowerCase();
+		if (!DURATION_REGEX.test(trimmed)) return null;
+		const seconds = parse(trimmed, "s");
+		return seconds !== null && Number.isFinite(seconds) ? seconds : null;
 	}
 	var attack_bounty_row_module_default = {
 		"ffscouter-attack-bounty-row": "_ffscouter-attack-bounty-row_60dre_2",
@@ -1229,7 +2006,7 @@
 	init_pda();
 	var FF_SCOUTER_BASE_URL = "https://ffscouter.com/api/v1";
 	new TornApiClient({
-		defaultComment: `FFScouterV2-3.6-beta1`,
+		defaultComment: `FFScouterV2-3.6-beta2`,
 		defaultTimeout: 30
 	});
 	async function gmRequest(options) {
@@ -1254,6 +2031,7 @@
 			});
 		});
 	}
+	var redact_key = (url) => url.replace(/([?&]key=)[^&#]*/g, "$1***");
 	var make_stats_url = (key, player_ids) => {
 		return `${FF_SCOUTER_BASE_URL}/get-stats?${new URLSearchParams([["key", key], ["targets", player_ids.toString()]]).toString()}`;
 	};
@@ -1276,11 +2054,54 @@
 			this.ff_http_status = options?.ff_http_status;
 		}
 	};
+	function is_positive(value) {
+		return typeof value === "number" && Number.isFinite(value) && value > 0;
+	}
+	function is_object(value) {
+		return typeof value === "object" && value !== null && !Array.isArray(value);
+	}
+	var ESTIMATE_SOURCES = [
+		"bss",
+		"premium",
+		"spies"
+	];
+	function read_stats_record(record, player_id) {
+		const { fair_fight, last_updated, bs_estimate, bs_estimate_human, bss_public, source, distribution: raw_distribution } = record;
+		if (!is_positive(fair_fight) || !is_positive(last_updated) || !is_positive(bs_estimate) || !is_positive(bss_public) || typeof bs_estimate_human !== "string" || !bs_estimate_human || typeof source !== "string" || !source) return {
+			no_data: true,
+			player_id
+		};
+		let distribution;
+		if (is_object(raw_distribution)) {
+			const percentage = is_object(raw_distribution.stats_percentage) ? raw_distribution.stats_percentage : void 0;
+			distribution = {
+				last_updated: raw_distribution.last_updated,
+				distribution_human: raw_distribution.distribution_human,
+				stats_percentage: {
+					strength: percentage?.strength,
+					speed: percentage?.speed,
+					defense: percentage?.defense,
+					dexterity: percentage?.dexterity
+				}
+			};
+		}
+		return {
+			no_data: false,
+			fair_fight,
+			last_updated,
+			bs_estimate,
+			bs_estimate_human,
+			bss_public,
+			source: ESTIMATE_SOURCES.includes(source) ? source : "bss",
+			premium_insights_available: record.premium_insights_available === true,
+			distribution,
+			available_estimates: is_object(record.available_estimates) ? record.available_estimates : EMPTY_AVAILABLE_ESTIMATES,
+			spies: Array.isArray(record.spies) ? record.spies : [],
+			player_id
+		};
+	}
 	var query_stats = async (key, player_ids, requester = gmRequest) => {
-		logger_default.debug("Calling query_stats with arguments", {
-			key,
-			player_ids
-		});
+		logger_default.debug("Calling query_stats with arguments", { player_ids });
 		const url = make_stats_url(key, player_ids);
 		const resp = await requester({
 			method: "GET",
@@ -1295,11 +2116,11 @@
 		try {
 			ff_response = JSON.parse(resp.responseText);
 		} catch {
-			logger_default.warn(`query_stats: unparseable response. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${url}`);
+			logger_default.warn(`query_stats: unparseable response. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`);
 			throw new FFApiError(`API request failed. Couldn't parse response. HTTP status code: ${resp.status}`, { ff_api_limits: limits });
 		}
 		if (ff_response == null) {
-			logger_default.warn(`query_stats: null response after parse. status=${resp.status}, url=${url}`);
+			logger_default.warn(`query_stats: null response after parse. status=${resp.status}, url=${redact_key(url)}`);
 			throw new FFApiError(`API request failed. Response not set. HTTP status code: ${resp.status}`, { ff_api_limits: limits });
 		}
 		if (!is_ff_success(ff_response)) throw new FFApiError(`API request failed. Error: ${ff_response.error}; Code: ${ff_response.code}`, {
@@ -1307,45 +2128,20 @@
 			ff_api_limits: limits
 		});
 		if (resp.status !== 200) {
-			logger_default.warn(`query_stats: unexpected HTTP status. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${url}`);
+			logger_default.warn(`query_stats: unexpected HTTP status. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`);
 			throw new FFApiError(`API request failed. HTTP status code: ${resp.status}`, { ff_api_limits: limits });
 		}
+		if (!Array.isArray(ff_response)) {
+			logger_default.warn(`query_stats: response is not a list. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`);
+			throw new FFApiError(`API request failed. Response is not a list. HTTP status code: ${resp.status}`, { ff_api_limits: limits });
+		}
+		const requested = new Set(player_ids);
 		const results = new Map();
-		ff_response.forEach((result) => {
-			if (result?.player_id) {
-				if (!result.fair_fight || !result.last_updated || !result.bs_estimate || !result.bs_estimate_human || !result.bss_public || !result.source) results.set(result.player_id, {
-					no_data: true,
-					player_id: result.player_id
-				});
-				else {
-					let distribution;
-					if (result.distribution) distribution = {
-						last_updated: result.distribution.last_updated,
-						distribution_human: result.distribution.distribution_human,
-						stats_percentage: {
-							strength: result.distribution.stats_percentage?.strength,
-							speed: result.distribution.stats_percentage?.speed,
-							defense: result.distribution.stats_percentage?.defense,
-							dexterity: result.distribution.stats_percentage?.dexterity
-						}
-					};
-					results.set(result.player_id, {
-						no_data: false,
-						fair_fight: result.fair_fight,
-						last_updated: result.last_updated,
-						bs_estimate: result.bs_estimate,
-						bs_estimate_human: result.bs_estimate_human,
-						bss_public: result.bss_public,
-						source: result.source ?? "bss",
-						premium_insights_available: result.premium_insights_available ?? false,
-						distribution,
-						available_estimates: result.available_estimates ?? EMPTY_AVAILABLE_ESTIMATES,
-						spies: result.spies ?? [],
-						player_id: result.player_id
-					});
-				}
-			}
-		});
+		for (const record of ff_response) {
+			const player_id = record?.player_id;
+			if (!requested.has(player_id)) continue;
+			results.set(player_id, read_stats_record(record, player_id));
+		}
 		for (const id of player_ids) if (!results.get(id)) results.set(id, {
 			no_data: true,
 			player_id: id
@@ -1363,22 +2159,22 @@
 		for (const line of headerLines) {
 			const [key, value] = line.split(":", 2);
 			if (!key || !value) continue;
-			headers.set(key, value.trim());
+			headers.set(key.trim().toLowerCase(), value.trim());
 		}
 		const reset_time_str = headers.get("x-ratelimit-reset-timestamp");
 		const remaining_str = headers.get("x-ratelimit-remaining");
 		const rate_limit_str = headers.get("x-ratelimit-limit");
-		if (reset_time_str && remaining_str && rate_limit_str) {
-			const remaining = Number.parseInt(remaining_str, 10);
-			const rate_limit = Number.parseInt(rate_limit_str, 10);
-			const this_minute = rate_limit - remaining;
-			return {
-				reset_time: new Date(Number.parseInt(reset_time_str, 10) * 1e3),
-				remaining,
-				rate_limit,
-				this_minute
-			};
-		}
+		if (!reset_time_str || !remaining_str || !rate_limit_str) return;
+		const remaining = Number.parseInt(remaining_str, 10);
+		const rate_limit = Number.parseInt(rate_limit_str, 10);
+		const reset_time = new Date(Number.parseInt(reset_time_str, 10) * 1e3);
+		if (!Number.isFinite(remaining) || !Number.isFinite(rate_limit) || Number.isNaN(reset_time.getTime())) return;
+		return {
+			reset_time,
+			remaining,
+			rate_limit,
+			this_minute: rate_limit - remaining
+		};
 	};
 	var check_key = async (key, requester = gmRequest) => {
 		if (!key) return { blank: true };
@@ -1393,11 +2189,11 @@
 		try {
 			ff_response = JSON.parse(resp.responseText);
 		} catch {
-			logger_default.warn(`check_key: unparseable response. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${url}`);
+			logger_default.warn(`check_key: unparseable response. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`);
 			throw new FFApiError(`API request failed. Couldn't parse response. HTTP status code: ${resp.status}`, { ff_api_limits: limits });
 		}
 		if (ff_response == null) {
-			logger_default.warn(`check_key: null response after parse. status=${resp.status}, url=${url}`);
+			logger_default.warn(`check_key: null response after parse. status=${resp.status}, url=${redact_key(url)}`);
 			throw new FFApiError(`API request failed. Response not set. HTTP status code: ${resp.status}`, { ff_api_limits: limits });
 		}
 		if (!is_ff_check_success(ff_response)) throw new FFApiError(`API request failed. Error: ${ff_response.error}; Code: ${ff_response.code}`, {
@@ -1405,7 +2201,7 @@
 			ff_api_limits: limits
 		});
 		if (resp.status !== 200) {
-			logger_default.warn(`check_key: unexpected HTTP status. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${url}`);
+			logger_default.warn(`check_key: unexpected HTTP status. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`);
 			throw new FFApiError(`API request failed. HTTP status code: ${resp.status}`, { ff_api_limits: limits });
 		}
 		return {
@@ -1421,10 +2217,7 @@
 		return resp.code === void 0;
 	}
 	var query_flights = async (key, target, requester = gmRequest) => {
-		logger_default.debug("Calling query_flights with arguments", {
-			key,
-			target
-		});
+		logger_default.debug("Calling query_flights with arguments", { target });
 		const url = make_flights_url(key, target);
 		const resp = await requester({
 			method: "GET",
@@ -1436,11 +2229,11 @@
 		try {
 			ff_response = JSON.parse(resp.responseText);
 		} catch {
-			logger_default.warn(`query_flights: unparseable response. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${url}`);
+			logger_default.warn(`query_flights: unparseable response. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`);
 			throw new FFApiError(`API request failed. Couldn't parse response. HTTP status code: ${resp.status}`, { ff_api_limits: limits });
 		}
 		if (ff_response == null) {
-			logger_default.warn(`query_flights: null response after parse. status=${resp.status}, url=${url}`);
+			logger_default.warn(`query_flights: null response after parse. status=${resp.status}, url=${redact_key(url)}`);
 			throw new FFApiError(`API request failed. Response not set. HTTP status code: ${resp.status}`, { ff_api_limits: limits });
 		}
 		if (!is_flight_success(ff_response)) throw new FFApiError(`API request failed. Error: ${ff_response.error}; Code: ${ff_response.code}`, {
@@ -1448,7 +2241,7 @@
 			ff_api_limits: limits
 		});
 		if (resp.status !== 200) {
-			logger_default.warn(`query_flights: unexpected HTTP status. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${url}`);
+			logger_default.warn(`query_flights: unexpected HTTP status. status=${resp.status}, body=${resp.responseText?.slice(0, 200)}, url=${redact_key(url)}`);
 			throw new FFApiError(`API request failed. HTTP status code: ${resp.status}`, { ff_api_limits: limits });
 		}
 		return {
@@ -1458,10 +2251,7 @@
 		};
 	};
 	var query_targets = async (key, params, requester = gmRequest) => {
-		logger_default.debug("Calling query_targets with arguments", {
-			key,
-			params
-		});
+		logger_default.debug("Calling query_targets with arguments", { params });
 		const query = new URLSearchParams([["key", key]]);
 		if (params.minlevel !== void 0 && params.minlevel !== null) query.append("minlevel", params.minlevel.toString());
 		if (params.maxlevel !== void 0 && params.maxlevel !== null) query.append("maxlevel", params.maxlevel.toString());
@@ -1483,8 +2273,14 @@
 			} catch {}
 			throw new Error(errMessage);
 		}
-		const parsed = JSON.parse(resp.responseText);
-		if (parsed.error) throw new Error(parsed.error);
+		let parsed;
+		try {
+			parsed = JSON.parse(resp.responseText);
+		} catch {
+			parsed = void 0;
+		}
+		if (!is_object(parsed)) throw new Error(`Unexpected response from get-targets. HTTP status code: ${resp.status}`);
+		if (parsed.error) throw new Error(String(parsed.error));
 		return parsed;
 	};
 	var parse_ff_response = (resp, label, ok_statuses = [200]) => {
@@ -1789,7 +2585,11 @@
 	function api_error_message(err) {
 		if (err instanceof FFApiError && err.ff_api_error?.error) return err.ff_api_error.error;
 		if (err instanceof Error) return err.message;
-		return String(err);
+		try {
+			return String(err);
+		} catch {
+			return "Unknown error";
+		}
 	}
 	var CODE_INVALID_KEY = 6;
 	var CODE_CONSENT_REQUIRED = 86;
@@ -1880,376 +2680,42 @@
 			]
 		});
 	}
-	var instanceOfAny = (object, constructors) => constructors.some((c) => object instanceof c);
-	var idbProxyableTypes;
-	var cursorAdvanceMethods;
-	function getIdbProxyableTypes() {
-		return idbProxyableTypes || (idbProxyableTypes = [
-			IDBIndex,
-			IDBObjectStore,
-			IDBCursor,
-			IDBDatabase,
-			IDBTransaction
-		]);
-	}
-	function getCursorAdvanceMethods() {
-		return cursorAdvanceMethods || (cursorAdvanceMethods = [
-			"advance",
-			"continue",
-			"continuePrimaryKey"
-		].map((method) => IDBCursor.prototype[method]));
-	}
-	var transactionDoneMap = new WeakMap();
-	var transformCache = new WeakMap();
-	var reverseTransformCache = new WeakMap();
-	function promisifyRequest(request) {
-		const promise = new Promise((resolve, reject) => {
-			const unlisten = () => {
-				request.removeEventListener("success", success);
-				request.removeEventListener("error", error);
-			};
-			const success = () => {
-				resolve(wrap(request.result));
-				unlisten();
-			};
-			const error = () => {
-				reject(request.error);
-				unlisten();
-			};
-			request.addEventListener("success", success);
-			request.addEventListener("error", error);
-		});
-		reverseTransformCache.set(promise, request);
-		return promise;
-	}
-	function cacheDonePromiseForTransaction(tx) {
-		if (transactionDoneMap.has(tx)) return;
-		const done = new Promise((resolve, reject) => {
-			const unlisten = () => {
-				tx.removeEventListener("complete", complete);
-				tx.removeEventListener("error", error);
-				tx.removeEventListener("abort", error);
-			};
-			const complete = () => {
-				resolve();
-				unlisten();
-			};
-			const error = () => {
-				reject(tx.error || new DOMException("AbortError", "AbortError"));
-				unlisten();
-			};
-			tx.addEventListener("complete", complete);
-			tx.addEventListener("error", error);
-			tx.addEventListener("abort", error);
-		});
-		transactionDoneMap.set(tx, done);
-	}
-	var idbProxyTraps = {
-		get(target, prop, receiver) {
-			if (target instanceof IDBTransaction) {
-				if (prop === "done") return transactionDoneMap.get(target);
-				if (prop === "store") return receiver.objectStoreNames[1] ? void 0 : receiver.objectStore(receiver.objectStoreNames[0]);
-			}
-			return wrap(target[prop]);
-		},
-		set(target, prop, value) {
-			target[prop] = value;
-			return true;
-		},
-		has(target, prop) {
-			if (target instanceof IDBTransaction && (prop === "done" || prop === "store")) return true;
-			return prop in target;
-		}
-	};
-	function replaceTraps(callback) {
-		idbProxyTraps = callback(idbProxyTraps);
-	}
-	function wrapFunction(func) {
-		if (getCursorAdvanceMethods().includes(func)) return function(...args) {
-			func.apply(unwrap(this), args);
-			return wrap(this.request);
-		};
-		return function(...args) {
-			return wrap(func.apply(unwrap(this), args));
-		};
-	}
-	function transformCachableValue(value) {
-		if (typeof value === "function") return wrapFunction(value);
-		if (value instanceof IDBTransaction) cacheDonePromiseForTransaction(value);
-		if (instanceOfAny(value, getIdbProxyableTypes())) return new Proxy(value, idbProxyTraps);
-		return value;
-	}
-	function wrap(value) {
-		if (value instanceof IDBRequest) return promisifyRequest(value);
-		if (transformCache.has(value)) return transformCache.get(value);
-		const newValue = transformCachableValue(value);
-		if (!Object.is(newValue, value)) {
-			transformCache.set(value, newValue);
-			reverseTransformCache.set(newValue, value);
-		}
-		return newValue;
-	}
-	var unwrap = (value) => reverseTransformCache.get(value);
-	function openDB(name, version, { blocked, upgrade, blocking, terminated } = {}) {
-		const request = indexedDB.open(name, version);
-		const openPromise = wrap(request);
-		if (upgrade) request.addEventListener("upgradeneeded", (event) => {
-			upgrade(wrap(request.result), event.oldVersion, event.newVersion, wrap(request.transaction), event);
-		});
-		if (blocked) request.addEventListener("blocked", (event) => blocked(event.oldVersion, event.newVersion, event));
-		openPromise.then((db) => {
-			if (terminated) db.addEventListener("close", () => terminated());
-			if (blocking) db.addEventListener("versionchange", (event) => blocking(event.oldVersion, event.newVersion, event));
-		}).catch(() => {});
-		return openPromise;
-	}
-	function deleteDB(name, { blocked } = {}) {
-		const request = indexedDB.deleteDatabase(name);
-		if (blocked) request.addEventListener("blocked", (event) => blocked(event.oldVersion, event));
-		return wrap(request).then(() => void 0);
-	}
-	var readMethods = [
-		"get",
-		"getKey",
-		"getAll",
-		"getAllKeys",
-		"count"
-	];
-	var writeMethods = [
-		"put",
-		"add",
-		"delete",
-		"clear"
-	];
-	var cachedMethods = {};
-	function getMethod(target, prop) {
-		if (!(target instanceof IDBDatabase && !(prop in target) && typeof prop === "string")) return;
-		if (cachedMethods[prop]) return cachedMethods[prop];
-		const targetFuncName = prop.replace(/FromIndex$/, "");
-		const useIndex = prop !== targetFuncName;
-		const isWrite = writeMethods.includes(targetFuncName);
-		if (!(targetFuncName in (useIndex ? IDBIndex : IDBObjectStore).prototype) || !(isWrite || readMethods.includes(targetFuncName))) return;
-		const method = async function(storeName, ...args) {
-			const tx = this.transaction(storeName, isWrite ? "readwrite" : "readonly");
-			let target = tx.store;
-			if (useIndex) target = target.index(args.shift());
-			return (await Promise.all([target[targetFuncName](...args), isWrite && tx.done]))[0];
-		};
-		return cachedMethods[prop] = method;
-	}
-	replaceTraps((oldTraps) => ({
-		...oldTraps,
-		get: (target, prop, receiver) => getMethod(target, prop) || oldTraps.get(target, prop, receiver),
-		has: (target, prop) => !!getMethod(target, prop) || oldTraps.has(target, prop)
-	}));
-	var advanceMethodProps = [
-		"advance",
-		"continue",
-		"continuePrimaryKey"
-	];
-	var methodMap = {};
-	var advanceResults = new WeakMap();
-	var ittrProxiedCursorToOriginalProxy = new WeakMap();
-	var cursorIteratorTraps = { get(target, prop) {
-		if (!advanceMethodProps.includes(prop)) return target[prop];
-		let cachedFunc = methodMap[prop];
-		if (!cachedFunc) cachedFunc = methodMap[prop] = function(...args) {
-			advanceResults.set(this, ittrProxiedCursorToOriginalProxy.get(this)[prop](...args));
-		};
-		return cachedFunc;
-	} };
-	async function* iterate(...args) {
-		let cursor = this;
-		if (!(cursor instanceof IDBCursor)) cursor = await cursor.openCursor(...args);
-		if (!cursor) return;
-		cursor = cursor;
-		const proxiedCursor = new Proxy(cursor, cursorIteratorTraps);
-		ittrProxiedCursorToOriginalProxy.set(proxiedCursor, cursor);
-		reverseTransformCache.set(proxiedCursor, unwrap(cursor));
-		while (cursor) {
-			yield proxiedCursor;
-			cursor = await (advanceResults.get(proxiedCursor) || cursor.continue());
-			advanceResults.delete(proxiedCursor);
-		}
-	}
-	function isIteratorProp(target, prop) {
-		return prop === Symbol.asyncIterator && instanceOfAny(target, [
-			IDBIndex,
-			IDBObjectStore,
-			IDBCursor
-		]) || prop === "iterate" && instanceOfAny(target, [IDBIndex, IDBObjectStore]);
-	}
-	replaceTraps((oldTraps) => ({
-		...oldTraps,
-		get(target, prop, receiver) {
-			if (isIteratorProp(target, prop)) return iterate;
-			return oldTraps.get(target, prop, receiver);
-		},
-		has(target, prop) {
-			return isIteratorProp(target, prop) || oldTraps.has(target, prop);
-		}
-	}));
+	init_idb();
 	init_logger();
-	var log$25 = logger_default.child("storage");
+	var log$26 = logger_default.child("storage");
 	var STORES = {
 		CACHE: "cache",
 		FLIGHTS: "flights",
 		ANALYTICS: "analytics",
 		BOUNTY_BOARD: "bounty_board"
 	};
+	var MIGRATIONS = new Map([
+		[1, (db, _) => {
+			db.createObjectStore(STORES.CACHE, { keyPath: "player_id" }).createIndex("expiry", "expiry", { unique: false });
+		}],
+		[2, (db, _) => {
+			db.createObjectStore(STORES.FLIGHTS, { keyPath: "player_id" }).createIndex("expiry", "expiry", { unique: false });
+		}],
+		[3, (db, _) => {
+			db.createObjectStore(STORES.ANALYTICS, {
+				keyPath: "id",
+				autoIncrement: true
+			}).createIndex("timestamp", "timestamp", { unique: false });
+		}],
+		[4, (db, _) => {
+			db.createObjectStore(STORES.BOUNTY_BOARD, { keyPath: "key" }).createIndex("expiry", "expiry", { unique: false });
+		}]
+	]);
+	var DB_VERSION = 4;
 	var FFCache = class {
-		constructor(db_name) {
-			this.db = null;
-			this.db_version = 4;
+		constructor(db_name, options = {}) {
 			this.cache_interval = 36e5;
 			this.last_clean = 0;
-			this.active_operations = 0;
-			this.close_timer = null;
-			this.open_promise = null;
-			this.channel = null;
-			this.state = "CLOSED";
-			this.deletion_promise = null;
-			this.resolve_deletion = null;
-			this.migrations = new Map([
-				[1, (db, _) => {
-					db.createObjectStore(STORES.CACHE, { keyPath: "player_id" }).createIndex("expiry", "expiry", { unique: false });
-				}],
-				[2, (db, _) => {
-					db.createObjectStore(STORES.FLIGHTS, { keyPath: "player_id" }).createIndex("expiry", "expiry", { unique: false });
-				}],
-				[3, (db, _) => {
-					db.createObjectStore(STORES.ANALYTICS, {
-						keyPath: "id",
-						autoIncrement: true
-					}).createIndex("timestamp", "timestamp", { unique: false });
-				}],
-				[4, (db, _) => {
-					db.createObjectStore(STORES.BOUNTY_BOARD, { keyPath: "key" }).createIndex("expiry", "expiry", { unique: false });
-				}]
-			]);
-			this.open = async () => {
-				if (this.db) return this.db;
-				if (this.open_promise !== null) return this.open_promise;
-				if (typeof BroadcastChannel !== "undefined" && !this.channel) {
-					this.channel = new BroadcastChannel(`ffcache-channel-${this.db_name}`);
-					this.channel.onmessage = (event) => {
-						this.handle_broadcast(event.data);
-					};
-					if (typeof this.channel.unref === "function") this.channel.unref();
-				}
-				const cache = this;
-				this.open_promise = (async () => {
-					try {
-						const db = await openDB(this.db_name, this.db_version, {
-							upgrade(db, oldVersion, newVersion, transaction, _event) {
-								log$25.info("Need to upgrade from", oldVersion, "to", newVersion);
-								for (let i = (oldVersion ?? 0) + 1; i <= cache.db_version; i++) {
-									log$25.debug(`Migration: ${i}`);
-									const m = cache.migrations.get(i);
-									if (m) m(db, transaction);
-									else log$25.debug(`Migration not found: ${i}`);
-									log$25.debug(`Migration complete: ${i}`);
-								}
-							},
-							blocking(currentVersion, blockedVersion, event) {
-								log$25.debug(`Can't open ${blockedVersion} because ${currentVersion} is open. Closing.`);
-								cache.close();
-								if (event?.target && typeof event.target.close === "function") event.target.close();
-							}
-						});
-						cache.db = db;
-						cache.state = "OPEN";
-						return db;
-					} finally {
-						cache.open_promise = null;
-					}
-				})();
-				return this.open_promise;
-			};
-			this.close = () => {
-				if (this.db) {
-					this.db.close();
-					this.db = null;
-				}
-				this.state = "CLOSED";
-			};
-			this.start_op = async () => {
-				if (this.state === "DELETING_LOCAL" || this.state === "DELETING_REMOTE") await this.wait_for_deletion_complete();
-				this.active_operations++;
-				if (this.close_timer) {
-					clearTimeout(this.close_timer);
-					this.close_timer = null;
-				}
-				return await this.open();
-			};
-			this.end_op = () => {
-				this.active_operations = Math.max(0, this.active_operations - 1);
-				if (this.active_operations === 0) {
-					if (this.close_timer) clearTimeout(this.close_timer);
-					this.close_timer = setTimeout(() => {
-						this.close();
-						this.close_timer = null;
-					}, 1e3);
-				}
-			};
-			this.delete_db = async () => {
-				if (this.close_timer) {
-					clearTimeout(this.close_timer);
-					this.close_timer = null;
-				}
-				this.state = "DELETING_LOCAL";
-				this.channel?.postMessage({ type: "deleting" });
-				await this.wait_for_active_ops();
-				this.close();
-				try {
-					await deleteDB(this.db_name, { blocked: () => {
-						log$25.debug("deleteDB blocked callback called!");
-					} });
-					log$25.info(`Successfully deleted ${this.db_name} IndexedDB.`);
-				} finally {
-					this.channel?.postMessage({ type: "deleted" });
-					this.state = "CLOSED";
-					if (this.resolve_deletion) {
-						this.resolve_deletion();
-						this.resolve_deletion = null;
-						this.deletion_promise = null;
-					}
-					if (this.channel) {
-						this.channel.close();
-						this.channel = null;
-					}
-				}
-			};
-			this.handle_broadcast = (data) => {
-				if (data && typeof data === "object") {
-					if (data.type === "deleting") {
-						this.state = "DELETING_REMOTE";
-						if (!this.deletion_promise) this.deletion_promise = new Promise((resolve) => {
-							this.resolve_deletion = resolve;
-						});
-						this.close();
-					} else if (data.type === "deleted") {
-						this.state = "CLOSED";
-						if (this.resolve_deletion) {
-							this.resolve_deletion();
-							this.resolve_deletion = null;
-							this.deletion_promise = null;
-						}
-					}
-				}
-			};
-			this.wait_for_deletion_complete = async () => {
-				while (this.state === "DELETING_LOCAL" || this.state === "DELETING_REMOTE") if (this.deletion_promise !== null) await this.deletion_promise;
-				else await new Promise((resolve) => setTimeout(resolve, 10));
-			};
-			this.wait_for_active_ops = async () => {
-				if (this.open_promise !== null) try {
-					await this.open_promise;
-				} catch {}
-				while (this.active_operations > 0) await new Promise((resolve) => setTimeout(resolve, 10));
-			};
+			this.open = () => this.idb.open();
+			this.close = () => this.idb.close();
+			this.delete_db = () => this.idb.delete_db();
 			this.get = async (player_ids) => {
-				const db = await this.start_op();
+				const db = await this.idb.start_op();
 				try {
 					const tx = db.transaction(STORES.CACHE, "readonly");
 					const requests = player_ids.map((id) => tx.store.get(id));
@@ -2258,21 +2724,21 @@
 					const result = new Map();
 					player_ids.forEach((id, idx) => {
 						const value = entries[idx];
-						result.set(id, !value || value.expiry <= Date.now() ? null : value);
+						result.set(id, !value || value.expiry <= this.now() ? null : value);
 					});
 					return result;
 				} finally {
-					this.end_op();
+					this.idb.end_op();
 				}
 			};
 			this.update = async (values) => {
-				const db = await this.start_op();
+				const db = await this.idb.start_op();
 				try {
 					const tx = db.transaction(STORES.CACHE, "readwrite");
 					const requests = values.map((value) => {
 						return {
 							...value,
-							expiry: Date.now() + this.cache_interval
+							expiry: this.now() + this.cache_interval
 						};
 					}).map((value) => {
 						return tx.store.put(value);
@@ -2280,55 +2746,55 @@
 					await Promise.all(requests);
 					await tx.done;
 				} finally {
-					this.end_op();
+					this.idb.end_op();
 				}
 			};
 			this.clean_expired = (force = false) => {
-				const now = Date.now();
+				const now = this.now();
 				if (!force && now - this.last_clean < 36e5) return Promise.resolve();
 				this.last_clean = now;
 				const runClean = async () => {
-					const db = await this.start_op();
+					const db = await this.idb.start_op();
 					try {
 						{
 							const tx = db.transaction(STORES.CACHE, "readwrite");
 							const index = tx.store.index("expiry");
-							const range = IDBKeyRange.upperBound(Date.now());
+							const range = IDBKeyRange.upperBound(this.now());
 							const r = await index.getAllKeys(range);
-							log$25.info(`Found ${r.length} expired values to delete from cache.`);
+							log$26.info(`Found ${r.length} expired values to delete from cache.`);
 							await Promise.all(r.map((id) => tx.store.delete(id)));
 							await tx.done;
 						}
 						{
 							const tx = db.transaction(STORES.FLIGHTS, "readwrite");
 							const index = tx.store.index("expiry");
-							const range = IDBKeyRange.upperBound(Date.now());
+							const range = IDBKeyRange.upperBound(this.now());
 							const r = await index.getAllKeys(range);
-							log$25.info(`Found ${r.length} expired values to delete from flights.`);
+							log$26.info(`Found ${r.length} expired values to delete from flights.`);
 							await Promise.all(r.map((id) => tx.store.delete(id)));
 							await tx.done;
 						}
 						{
 							const tx = db.transaction(STORES.ANALYTICS, "readwrite");
 							const index = tx.store.index("timestamp");
-							const thirty_days_ago = Date.now() - 2592e6;
+							const thirty_days_ago = this.now() - 2592e6;
 							const range = IDBKeyRange.upperBound(thirty_days_ago);
 							const r = await index.getAllKeys(range);
-							log$25.info(`Found ${r.length} expired values to delete from analytics.`);
+							log$26.info(`Found ${r.length} expired values to delete from analytics.`);
 							await Promise.all(r.map((id) => tx.store.delete(id)));
 							await tx.done;
 						}
 						{
 							const tx = db.transaction(STORES.BOUNTY_BOARD, "readwrite");
 							const index = tx.store.index("expiry");
-							const range = IDBKeyRange.upperBound(Date.now());
+							const range = IDBKeyRange.upperBound(this.now());
 							const r = await index.getAllKeys(range);
-							log$25.info(`Found ${r.length} expired values to delete from bounty_board.`);
+							log$26.info(`Found ${r.length} expired values to delete from bounty_board.`);
 							await Promise.all(r.map((key) => tx.store.delete(key)));
 							await tx.done;
 						}
 					} finally {
-						this.end_op();
+						this.idb.end_op();
 					}
 				};
 				if (typeof window !== "undefined" && "requestIdleCallback" in window) return new Promise((resolve, reject) => {
@@ -2339,55 +2805,55 @@
 				return runClean();
 			};
 			this.get_flight = async (player_id) => {
-				const db = await this.start_op();
+				const db = await this.idb.start_op();
 				try {
 					const tx = db.transaction(STORES.FLIGHTS, "readonly");
 					const entry = await tx.store.get(player_id);
 					await tx.done;
-					if (!entry || entry.expiry <= Date.now()) return null;
+					if (!entry || entry.expiry <= this.now()) return null;
 					return entry;
 				} finally {
-					this.end_op();
+					this.idb.end_op();
 				}
 			};
 			this.update_flight = async (value, cache_interval = 6e4) => {
-				const db = await this.start_op();
+				const db = await this.idb.start_op();
 				try {
 					const tx = db.transaction(STORES.FLIGHTS, "readwrite");
 					const value_expiry = {
 						...value,
-						expiry: Date.now() + cache_interval
+						expiry: this.now() + cache_interval
 					};
 					await tx.store.put(value_expiry);
 					await tx.done;
 				} finally {
-					this.end_op();
+					this.idb.end_op();
 				}
 			};
 			this.delete_flight = async (player_id) => {
-				const db = await this.start_op();
+				const db = await this.idb.start_op();
 				try {
 					const tx = db.transaction(STORES.FLIGHTS, "readwrite");
 					await tx.store.delete(player_id);
 					await tx.done;
 				} finally {
-					this.end_op();
+					this.idb.end_op();
 				}
 			};
 			this.get_bounty_board = async (key) => {
-				const db = await this.start_op();
+				const db = await this.idb.start_op();
 				try {
 					const tx = db.transaction(STORES.BOUNTY_BOARD, "readonly");
 					const entry = await tx.store.get(key);
 					await tx.done;
-					if (!entry || entry.expiry <= Date.now()) return null;
+					if (!entry || entry.expiry <= this.now()) return null;
 					return entry;
 				} finally {
-					this.end_op();
+					this.idb.end_op();
 				}
 			};
 			this.put_bounty_board = async (key, value, expiry) => {
-				const db = await this.start_op();
+				const db = await this.idb.start_op();
 				try {
 					const tx = db.transaction(STORES.BOUNTY_BOARD, "readwrite");
 					await tx.store.put({
@@ -2397,88 +2863,159 @@
 					});
 					await tx.done;
 				} finally {
-					this.end_op();
+					this.idb.end_op();
 				}
 			};
 			this.delete_bounty_board = async (key) => {
-				const db = await this.start_op();
+				const db = await this.idb.start_op();
 				try {
 					const tx = db.transaction(STORES.BOUNTY_BOARD, "readwrite");
 					await tx.store.delete(key);
 					await tx.done;
 				} finally {
-					this.end_op();
+					this.idb.end_op();
 				}
 			};
 			this.add_analytics = async (entry) => {
-				const db = await this.start_op();
+				const db = await this.idb.start_op();
 				try {
 					const tx = db.transaction(STORES.ANALYTICS, "readwrite");
 					const value = {
 						...entry,
-						timestamp: Date.now()
+						timestamp: this.now()
 					};
 					await tx.store.add(value);
 					await tx.done;
 				} finally {
-					this.end_op();
+					this.idb.end_op();
 				}
 			};
 			this.get_analytics = async () => {
-				const db = await this.start_op();
+				const db = await this.idb.start_op();
 				try {
 					const tx = db.transaction(STORES.ANALYTICS, "readonly");
 					const res = await tx.store.getAll();
 					await tx.done;
 					return res;
 				} finally {
-					this.end_op();
+					this.idb.end_op();
 				}
 			};
 			this.clear_analytics = async () => {
-				const db = await this.start_op();
+				const db = await this.idb.start_op();
 				try {
 					const tx = db.transaction(STORES.ANALYTICS, "readwrite");
 					await tx.store.clear();
 					await tx.done;
 				} finally {
-					this.end_op();
+					this.idb.end_op();
 				}
 			};
 			this.dump = async () => {
-				const db = await this.start_op();
+				const db = await this.idb.start_op();
 				try {
 					const tx = db.transaction(STORES.CACHE, "readonly");
 					const res = await tx.store.getAll();
 					await tx.done;
 					return res;
 				} finally {
-					this.end_op();
+					this.idb.end_op();
 				}
 			};
 			this.dump_flights = async () => {
-				const db = await this.start_op();
+				const db = await this.idb.start_op();
 				try {
 					const tx = db.transaction(STORES.FLIGHTS, "readonly");
 					const res = await tx.store.getAll();
 					await tx.done;
 					return res;
 				} finally {
-					this.end_op();
+					this.idb.end_op();
 				}
 			};
-			this.db_name = db_name;
-			if (typeof BroadcastChannel !== "undefined") {
-				this.channel = new BroadcastChannel(`ffcache-channel-${db_name}`);
-				this.channel.onmessage = (event) => {
-					this.handle_broadcast(event.data);
-				};
-				if (typeof this.channel.unref === "function") this.channel.unref();
-			}
+			this.now = options.now ?? Date.now;
+			this.idb = new IdbDatabase(db_name, {
+				version: DB_VERSION,
+				migrations: MIGRATIONS,
+				schedule: options.schedule
+			});
 		}
 	};
 	init_logger();
-	init_storage();
+	var log$25 = logger_default.child("storage");
+	var Time = function(Time) {
+		Time[Time["Seconds"] = 1e3] = "Seconds";
+		Time[Time["Minutes"] = 6e4] = "Minutes";
+		Time[Time["Hours"] = 36e5] = "Hours";
+		Time[Time["Days"] = 864e5] = "Days";
+		Time[Time["Weeks"] = 6048e5] = "Weeks";
+		Time[Time["Years"] = 31536e6] = "Years";
+		return Time;
+	}({});
+	var Storage = class {
+		constructor(prefix) {
+			this.prefix = prefix;
+		}
+		set(key, value, expireConfig) {
+			try {
+				const item = {
+					value,
+					expiration: expireConfig ? Date.now() + expireConfig.amount * (expireConfig.unit || 6e4) : null
+				};
+				localStorage.setItem(this.prefix + key, JSON.stringify(item));
+			} catch (error) {
+				log$25.error(`Error storing item '${key}':`, error);
+			}
+		}
+		get(key) {
+			try {
+				const itemStr = localStorage.getItem(this.prefix + key);
+				if (!itemStr) return null;
+				let parsed;
+				try {
+					parsed = JSON.parse(itemStr);
+				} catch {
+					parsed = void 0;
+				}
+				if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+					log$25.warn(`Key '${key}' has invalid JSON in it.`);
+					this.remove(key);
+					return null;
+				}
+				const item = parsed;
+				if (item.expiration && Date.now() > item.expiration) {
+					this.remove(key);
+					log$25.debug(`Key ${key} has expired.`);
+					return null;
+				}
+				return item.value === void 0 ? null : item.value;
+			} catch (error) {
+				log$25.error(`Error retrieving item '${key}':`, error);
+				return null;
+			}
+		}
+		remove(key) {
+			try {
+				localStorage.removeItem(this.prefix + key);
+			} catch (error) {
+				log$25.error(`Error removing item [${key}]:`, error);
+			}
+		}
+		has(key) {
+			return this.get(key) !== null;
+		}
+		clearAll() {
+			try {
+				Object.keys(localStorage).filter((key) => key.startsWith(this.prefix)).forEach((key) => {
+					localStorage.removeItem(key);
+				});
+			} catch (error) {
+				log$25.error("Error clearing storage:", error);
+			}
+		}
+	};
+	var storage_default = new Storage("ffscouterv3.");
+	init_logger();
 	init_ffconfig();
 	var log$24 = logger_default.child("api");
 	var CHECK_KEY = "check-key-status";
@@ -2565,7 +3102,7 @@
 		return null;
 	}
 	var FFScouter = class {
-		constructor(config, cache) {
+		constructor(config, cache, options = {}) {
 			this.cache = new FFCache(DB_NAME);
 			this.pending = new Map();
 			this.flight_queue = [];
@@ -2621,7 +3158,7 @@
 			};
 			this.calculate_flight_cache_ttl = (result) => {
 				if (result.current) {
-					const now = Date.now();
+					const now = this.now();
 					const time_remaining = result.current.latest_arrival_time * 1e3 - now;
 					if (time_remaining > 0) {
 						const segment = Math.floor(time_remaining / 2);
@@ -2661,7 +3198,7 @@
 			this.process_flight_queue = async () => {
 				this.flight_timer = null;
 				if (this.flight_queue.length === 0) return;
-				if (this.last_limits && this.last_limits.reset_time > new Date() && this.last_limits.remaining <= GLOBAL_BUDGET_RESERVE) {
+				if (this.last_limits && this.last_limits.reset_time.getTime() > this.now() && this.last_limits.remaining <= GLOBAL_BUDGET_RESERVE) {
 					log$23.warn(`Total API quota <= ${GLOBAL_BUDGET_RESERVE}. Deferring flight status checks to prioritize stats.`);
 					this.schedule_flight_processor(5e3);
 					return;
@@ -2687,7 +3224,7 @@
 					}
 					else {
 						log$23.debug(`Start rechecking cycle for player ${player_id}`);
-						const now = Date.now();
+						const now = this.now();
 						const next_retry_at = now + RECHECK_RETRY_DELAY;
 						const recheck_until = this.flight_recheck_until.get(player_id) ?? now + RECHECK_WINDOW_DURATION;
 						const rechecking_response = {
@@ -2739,7 +3276,7 @@
 				if (cached) {
 					log$23.debug(`Flight cache hit for player ${player_id}`);
 					if (cached.rechecking) {
-						const now = Date.now();
+						const now = this.now();
 						if (cached.recheck_until && now >= cached.recheck_until) {
 							log$23.debug(`Rechecking window expired for player ${player_id}. Finalizing no data.`);
 							const final_response = {
@@ -2856,7 +3393,7 @@
 				let results;
 				try {
 					log$23.debug(`Calling query_stats with key=*** ids=[${ids}]`);
-					results = await query_stats(this.config.key, ids);
+					results = await this.query(this.config.key, ids);
 				} catch (err) {
 					log$23.error("Received error response querying ffscouter api:", err);
 					for (const id of ids) this.reject(id, err);
@@ -2900,10 +3437,14 @@
 				}
 			};
 			this.calculate_next_api_run = (limits) => {
-				if (limits.remaining <= 0) return limits.reset_time.getTime() - Date.now();
-				else if (limits.reset_time < new Date()) return this.api_initial_delay;
-				else if (limits.rate_limit * .75 < limits.remaining) return this.api_default_delay;
-				else return (limits.reset_time.getTime() - Date.now()) / limits.remaining;
+				const ms_left = limits.reset_time.getTime() - this.now();
+				let delay;
+				if (ms_left < 0) delay = this.api_initial_delay;
+				else if (limits.remaining <= 0) delay = ms_left;
+				else if (limits.rate_limit * .75 < limits.remaining) delay = this.api_default_delay;
+				else delay = ms_left / limits.remaining;
+				if (!Number.isFinite(delay)) return this.api_default_delay;
+				return Math.max(0, delay);
 			};
 			this.resolve = (id, value) => {
 				const entry = this.pending.get(id);
@@ -2988,6 +3529,8 @@
 				}
 			};
 			this.config = config;
+			this.now = options.now ?? (() => Date.now());
+			this.query = options.query ?? ((key, ids) => query_stats(key, ids));
 			if (cache) this.cache = cache;
 		}
 		get analytics_enabled() {
@@ -3009,8 +3552,9 @@
 		return failure.ff_api_error ? new FFApiError(failure.message, { ff_api_error: failure.ff_api_error }) : new Error(failure.message);
 	};
 	var BountyBoardCache = class {
-		constructor(config, cache = new FFCache(DB_NAME), query = query_bounty_seller_board, submit = submit_bounty_seller_claim) {
+		constructor(config, options = {}) {
 			this.inflight = null;
+			this.board_writes = Promise.resolve();
 			this.read = async (key) => {
 				try {
 					return await this.cache.get_bounty_board(key);
@@ -3025,6 +3569,11 @@
 				} catch (err) {
 					log$22.error(`Failed to write bounty board cache '${key}'`, err);
 				}
+			};
+			this.with_board_lock = (fn) => {
+				const run = this.board_writes.then(fn);
+				this.board_writes = run.catch(() => {});
+				return run;
 			};
 			this.remove = async (key) => {
 				try {
@@ -3044,23 +3593,26 @@
 			};
 			this.load_board = async () => {
 				const cached = (await this.read(BOARD_CACHE_KEY))?.value;
-				if (cached && Date.now() - cached.fetched_at < 6e4) return cached.response;
+				if (cached && this.now() - cached.fetched_at < 6e4) return cached.response;
 				const failure = (await this.read(BOARD_FAILURE_KEY))?.value;
-				if (failure && Date.now() < failure.next_retry_at) throw rebuild_failure_error(failure);
+				if (failure && this.now() < failure.next_retry_at) throw rebuild_failure_error(failure);
 				return this.fetch_board();
 			};
 			this.submit_claim = async (target, referrer_player_id) => {
 				if (!this.config.key) throw new Error("No API key configured");
 				const resp = await this.submit(this.config.key, target, referrer_player_id);
 				if (resp.blank) throw new Error("Empty bounty claim response");
-				const cached = await this.read(BOARD_CACHE_KEY);
-				if (cached) await this.write(BOARD_CACHE_KEY, {
-					response: {
-						board: cached.value.response.board,
-						claims: resp.result.claims
-					},
-					fetched_at: cached.value.fetched_at
-				}, cached.expiry);
+				const fold = async () => {
+					const cached = await this.read(BOARD_CACHE_KEY);
+					if (cached) await this.write(BOARD_CACHE_KEY, {
+						response: {
+							board: cached.value.response.board,
+							claims: resp.result.claims
+						},
+						fetched_at: cached.value.fetched_at
+					}, cached.expiry);
+				};
+				await this.with_board_lock(fold);
 				await this.remove(BOARD_FAILURE_KEY);
 				return resp.result;
 			};
@@ -3079,11 +3631,11 @@
 				try {
 					const resp = await this.query(this.config.key);
 					if (resp.blank) throw new Error("Empty bounty board response");
-					const now = Date.now();
-					await this.write(BOARD_CACHE_KEY, {
+					const now = this.now();
+					await this.with_board_lock(() => this.write(BOARD_CACHE_KEY, {
 						response: resp.result,
 						fetched_at: now
-					}, now + BOUNTY_BOARD_EXPIRY_MS);
+					}, now + BOUNTY_BOARD_EXPIRY_MS));
 					await this.remove(BOARD_FAILURE_KEY);
 					return resp.result;
 				} catch (err) {
@@ -3106,7 +3658,7 @@
 					fail_count = (prev?.transient ? prev.fail_count : 0) + 1;
 					retry_delay = Math.min(TRANSIENT_RETRY_BASE_MS * 2 ** (fail_count - 1), TRANSIENT_RETRY_CAP_MS);
 				}
-				const next_retry_at = Date.now() + retry_delay;
+				const next_retry_at = this.now() + retry_delay;
 				await this.write(BOARD_FAILURE_KEY, {
 					message: err instanceof Error ? err.message : String(err),
 					ff_api_error: coded,
@@ -3116,9 +3668,10 @@
 				}, next_retry_at + FAILURE_RECORD_LINGER_MS);
 			};
 			this.config = config;
-			this.cache = cache;
-			this.query = query;
-			this.submit = submit;
+			this.now = options.now ?? Date.now;
+			this.cache = options.cache ?? new FFCache("FFSV3-cache", { now: this.now });
+			this.query = options.query ?? query_bounty_seller_board;
+			this.submit = options.submit ?? submit_bounty_seller_claim;
 		}
 	};
 	var bounty_board_cache = new BountyBoardCache(ffconfig);
@@ -3574,7 +4127,6 @@
 			})
 		] });
 	}
-	init_storage();
 	var SILENCE_KEY = "bounty_attack_silenced";
 	var SILENCE_DURATION = {
 		amount: 1,
@@ -3603,11 +4155,17 @@
 		return GaugeAttachMode;
 	}({});
 	function extract_id_from_url(url) {
-		const parsed = new URL(url);
-		const search = new URLSearchParams(parsed.search);
+		let search;
+		try {
+			search = new URL(url).searchParams;
+		} catch {
+			return null;
+		}
 		for (const param of ID_PARAMS) {
 			const v = search.get(param);
-			if (v) return Number.parseInt(v, 10);
+			if (!v) continue;
+			const id = Number.parseInt(v, 10);
+			if (Number.isSafeInteger(id) && id > 0) return id;
 		}
 		return null;
 	}
@@ -4483,10 +5041,8 @@
 	function measure_zones(extra = []) {
 		return [...SHARED_KEEP_OUT_ZONES, ...extra].map((zone) => zone()).filter((rect) => rect !== null);
 	}
-	init_storage();
 	init_react();
 	var DEFAULT_SIDE = "right";
-	var EDGE_GAP = 8;
 	var DEFAULT_BOTTOM = 64;
 	function overlaps(a, b) {
 		return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
@@ -4513,15 +5069,33 @@
 			bottom: top + height
 		};
 	}
+	function place_in_space(space, height, from) {
+		const room = space.bottom - space.top - height;
+		if (room < 0) return null;
+		const gap_above = space.zone_above ? 8 : 0;
+		const gap_below = space.zone_below ? 8 : 0;
+		if (room >= gap_above + gap_below) return clamp(from, space.top + gap_above, space.bottom - gap_below - height);
+		return space.top + Math.floor(room * gap_above / (gap_above + gap_below));
+	}
 	function escape_zones(rect, viewport, zones) {
 		if (zones.every((zone) => !overlaps(rect, zone))) return rect;
 		const height = rect.bottom - rect.top;
+		const column = zones.filter((zone) => zone.left < rect.right && rect.left < zone.right).sort((a, b) => a.top - b.top);
 		let best = rect;
-		for (const zone of zones) for (const top of [zone.top - EDGE_GAP - height, zone.bottom + EDGE_GAP]) {
-			if (top < 0 || top + height > viewport.height) continue;
-			const moved = at_top(rect, top);
-			if (zones.some((other) => overlaps(moved, other))) continue;
-			if (best === rect || Math.abs(moved.top - rect.top) < Math.abs(best.top - rect.top)) best = moved;
+		let space_top = 0;
+		let zone_above = false;
+		for (const zone of [...column, null]) {
+			const top = place_in_space({
+				top: space_top,
+				bottom: zone ? Math.min(zone.top, viewport.height) : viewport.height,
+				zone_above,
+				zone_below: zone !== null
+			}, height, rect.top);
+			if (top !== null && (best === rect || Math.abs(top - rect.top) < Math.abs(best.top - rect.top))) best = at_top(rect, top);
+			if (zone && zone.bottom > space_top) {
+				space_top = zone.bottom;
+				zone_above = true;
+			}
 		}
 		return best;
 	}
@@ -4537,7 +5111,7 @@
 	function default_anchor(size, viewport, zones) {
 		const column = box_of({
 			side: DEFAULT_SIDE,
-			inset: EDGE_GAP,
+			inset: 8,
 			top: 0
 		}, {
 			width: size.width,
@@ -4546,8 +5120,8 @@
 		const below = zones.filter((zone) => overlaps(column, zone));
 		return {
 			side: DEFAULT_SIDE,
-			inset: EDGE_GAP,
-			top: below.length > 0 ? Math.min(...below.map((zone) => zone.top)) - EDGE_GAP - size.height : viewport.height - DEFAULT_BOTTOM - size.height
+			inset: 8,
+			top: below.length > 0 ? Math.min(...below.map((zone) => zone.top)) - 8 - size.height : viewport.height - DEFAULT_BOTTOM - size.height
 		};
 	}
 	function resolve_box(anchor, size, viewport, zones) {
@@ -4557,7 +5131,7 @@
 		const placed = clamp_to_viewport(dropped, viewport);
 		const side = (placed.left + placed.right) / 2 < viewport.width / 2 ? "left" : "right";
 		const free_inset = side === "left" ? placed.left : viewport.width - placed.right;
-		const inset = snap ? EDGE_GAP : free_inset;
+		const inset = snap ? 8 : free_inset;
 		const size = {
 			width: placed.right - placed.left,
 			height: placed.bottom - placed.top
@@ -4583,7 +5157,7 @@
 			return {
 				...horizontal,
 				bottom: viewport.height - box.bottom,
-				maxHeight: Math.max(160, box.bottom - EDGE_GAP - limit)
+				maxHeight: Math.max(160, box.bottom - 8 - limit)
 			};
 		}
 		let limit = viewport.height;
@@ -4591,7 +5165,7 @@
 		return {
 			...horizontal,
 			top: box.top,
-			maxHeight: Math.max(160, limit - EDGE_GAP - box.top)
+			maxHeight: Math.max(160, limit - 8 - box.top)
 		};
 	}
 	function edge_style(box, side, viewport) {
@@ -4744,7 +5318,6 @@
 	}
 	init_ffconfig();
 	init_logger();
-	init_storage();
 	init_react();
 	var log$17 = logger_default.child("ui");
 	var VIEW_STATE_KEY = "bounty_board_view";
@@ -6131,7 +6704,8 @@
 				rows.sort((a, b) => {
 					const getVal = (row) => {
 						const dataVal = row.dataset[valKey];
-						return dataVal ? Number.parseFloat(dataVal) : -1;
+						const value = dataVal ? Number.parseFloat(dataVal) : NaN;
+						return Number.isFinite(value) ? value : -1;
 					};
 					const valA = getVal(a);
 					const valB = getVal(b);
@@ -6652,15 +7226,20 @@
 	function setup_faction_features(membersList) {
 		run_when_ready(membersList, () => !!membersList.querySelector(".table-body")?.querySelector(".table-row"), () => initialize_features(membersList));
 	}
+	var watched_member_roots = new WeakSet();
+	var watched_war_lists = new WeakSet();
 	var monitor_member_list = (root = document.body, _dynamic = false) => {
 		const membersList = root.classList.contains("members-list") ? root : root.querySelector(".members-list");
 		if (membersList) setup_faction_features(membersList);
 		else {
 			apply_ff_members_list(root);
+			if (watched_member_roots.has(root)) return;
+			watched_member_roots.add(root);
 			const loadObserver = new MutationObserver((mutations, obs) => {
 				const foundList = root.classList.contains("members-list") ? root : root.querySelector(".members-list");
 				if (foundList) {
 					obs.disconnect();
+					watched_member_roots.delete(root);
 					setup_faction_features(foundList);
 				} else {
 					let shouldUpdate = false;
@@ -6678,7 +7257,10 @@
 				childList: true,
 				subtree: true
 			});
-			cleanup_when_detached(root, () => loadObserver.disconnect());
+			cleanup_when_detached(root, () => {
+				loadObserver.disconnect();
+				watched_member_roots.delete(root);
+			});
 		}
 	};
 	var apply_ff_members_list = (root = document.body) => {
@@ -6759,18 +7341,10 @@
 		wait_for_element("#faction_war_list_id", 1e4).then(async (node) => {
 			if (!node) return;
 			log$12.debug("Found faction_war_list_id");
-			new MutationObserver(async (mutations) => {
-				try {
-					for (const mutation of mutations) for (const node of mutation.addedNodes) if (node instanceof HTMLElement && node.classList.contains("descriptions")) {
-						log$12.debug("Observed mutation that included adding descriptions", node);
-						const faction_war = await wait_for_element(".faction-war", 1e4);
-						if (faction_war instanceof HTMLElement) setup_war_features(faction_war);
-					}
-				} catch (err) {
-					log$12.error(err);
-				}
-			}).observe(node, { childList: true });
-			log$12.debug(`Set up descriptions observer on <${node.tagName.toLowerCase()}> .${[...node.classList].join(".")}`);
+			if (!watched_war_lists.has(node)) {
+				watched_war_lists.add(node);
+				watch_war_descriptions(node);
+			}
 			const existing_descriptions = node.querySelector(".descriptions");
 			if (existing_descriptions) {
 				const faction_war = await wait_for_element(" .faction-war", 1e4, existing_descriptions);
@@ -6780,6 +7354,20 @@
 			log$12.error(err);
 		});
 	};
+	function watch_war_descriptions(node) {
+		new MutationObserver(async (mutations) => {
+			try {
+				for (const mutation of mutations) for (const node of mutation.addedNodes) if (node instanceof HTMLElement && node.classList.contains("descriptions")) {
+					log$12.debug("Observed mutation that included adding descriptions", node);
+					const faction_war = await wait_for_element(".faction-war", 1e4);
+					if (faction_war instanceof HTMLElement) setup_war_features(faction_war);
+				}
+			} catch (err) {
+				log$12.error(err);
+			}
+		}).observe(node, { childList: true });
+		log$12.debug(`Set up descriptions observer on <${node.tagName.toLowerCase()}> .${[...node.classList].join(".")}`);
+	}
 	function should_run_faction() {
 		if (torn_page("factions", { step: "profile" })) return true;
 		if (torn_page("factions", { step: "your" }) && (window.location.hash === "" || window.location.hash === "#" || window.location.hash === "#/" || window.location.hash.startsWith("#/war/") || window.location.hash === "#/tab=info")) return true;
@@ -7159,12 +7747,17 @@
 			log$10.error("Failed to update chain targets:", err);
 		}
 	}
-	function get_next_target_index(maxLen) {
+	function stored_target_index() {
 		const val = ffconfig.chain_target_index;
+		return Number.isInteger(val) && val >= 0 ? val : 0;
+	}
+	function get_next_target_index(maxLen) {
+		const stored = stored_target_index();
+		const val = stored < maxLen ? stored : 0;
 		let nextVal = val + 1;
 		if (nextVal >= maxLen) nextVal = 0;
 		ffconfig.chain_target_index = nextVal;
-		return val < maxLen ? val : 0;
+		return val;
 	}
 	function get_random_chain_target() {
 		const cached = ffconfig.chain_targets;
@@ -7183,7 +7776,7 @@
 			anchor.removeAttribute("target");
 			return;
 		}
-		const idx = ffconfig.chain_target_index;
+		const idx = stored_target_index();
 		const currentTarget = cached.targets[idx < cached.targets.length ? idx : 0];
 		if (!currentTarget) {
 			anchor.href = "#";
@@ -7688,7 +8281,6 @@
 		return copy_with_exec_command(text);
 	}
 	init_logger();
-	init_storage();
 	var log$4 = logger_default.child("od-insurance");
 	function payable_plans(response) {
 		return response.plans.filter((plan) => plan.payment.recipient_player_id !== null);
@@ -7701,19 +8293,21 @@
 		}
 		return [...ids];
 	}
+	var OD_PLANS_STALE_LIMIT_MS = 864e5;
 	var PLANS_KEY = "od-insurance-plans-v2";
 	var OdInsurancePlansCache = class {
 		constructor(options = {}) {
 			this.inflight = null;
 			this.storage = options.storage ?? storage_default;
 			this.query = options.query ?? query_od_insurance_plans;
+			this.now = options.now ?? Date.now;
 		}
 		read() {
 			return this.storage.get(PLANS_KEY);
 		}
 		get() {
 			const stored = this.read();
-			if (stored && Date.now() - stored.fetched_at < 6e5) return Promise.resolve({
+			if (stored && this.now() - stored.fetched_at < 6e5) return Promise.resolve({
 				status: "fresh",
 				response: stored.response
 			});
@@ -7728,7 +8322,7 @@
 				if (resp.blank) throw new Error("OD Insurance plans response was blank");
 				this.storage.set(PLANS_KEY, {
 					response: resp.result,
-					fetched_at: Date.now()
+					fetched_at: this.now()
 				}, {
 					amount: 24,
 					unit: Time.Hours
@@ -7741,7 +8335,7 @@
 				log$4.warn("OD Insurance plans did not load", err);
 			}
 			const stored = this.read();
-			if (stored) return {
+			if (stored && this.now() - stored.fetched_at <= OD_PLANS_STALE_LIMIT_MS) return {
 				status: "stale",
 				response: stored.response,
 				fetched_at: stored.fetched_at
@@ -8221,7 +8815,6 @@
 			helper
 		] });
 	}
-	init_storage();
 	init_react();
 	var cls$1 = {
 		helper: od_insurance_module_default["ff-od-helper"],
@@ -10844,80 +11437,10 @@
 		}
 	};
 	if (!customElements.get("ff-settings-panel")) customElements.define("ff-settings-panel", FFSettingsPanel);
-	var V2_PREFIX = "ffscouterv2-";
-	var V3_PREFIX = "ffsv3-config";
-	var V2_IDB_NAME = "ffscouter-cache";
-	function v2_get(key) {
-		return localStorage.getItem(V2_PREFIX + key);
-	}
-	function v3_has(key) {
-		return localStorage.getItem(V3_PREFIX + key) !== null;
-	}
-	function v3_set(key, value) {
-		localStorage.setItem(V3_PREFIX + key, JSON.stringify({
-			value,
-			expiration: null
-		}));
-	}
-	function migrate_bool(old_key, new_key) {
-		if (v3_has(new_key)) return;
-		const v = v2_get(old_key);
-		if (v !== null) v3_set(new_key, v === "true");
-	}
-	function migrate_string(old_key, new_key, valid) {
-		if (v3_has(new_key)) return;
-		const v = v2_get(old_key);
-		if (v !== null && valid.includes(v)) v3_set(new_key, v);
-	}
-	function migrate_float(old_key, new_key) {
-		if (v3_has(new_key)) return;
-		const v = v2_get(old_key);
-		if (v !== null) {
-			const n = Number.parseFloat(v);
-			if (!Number.isNaN(n)) v3_set(new_key, n);
-		}
-	}
-	function run_migration() {
-		if (!v3_has("key")) {
-			const old_key = localStorage.getItem("limited_key");
-			if (old_key) v3_set("key", old_key);
-		}
-		migrate_bool("debug-logs", "debug_logs");
-		migrate_bool("ff-history-enabled", "ff_history_enabled");
-		migrate_bool("chain-button-enabled", "chain_button_enabled");
-		migrate_string("factions-col-display", "factions_col_display", [
-			"fair_fight",
-			"battle_stats",
-			"none"
-		]);
-		migrate_string("chain-link-type", "chain_link_type", ["attack", "profile"]);
-		migrate_string("chain-tab-type", "chain_tab_type", ["newtab", "sametab"]);
-		migrate_float("chain-ff-target", "chain_ff_target");
-		if (!v3_has("low_ff_range") && !v3_has("high_ff_range") && !v3_has("max_ff_range")) {
-			const raw = localStorage.getItem("ffscouterv2-ranges");
-			if (raw) try {
-				const { low, high, max } = JSON.parse(raw);
-				if (typeof low === "number") v3_set("low_ff_range", low);
-				if (typeof high === "number") v3_set("high_ff_range", high);
-				if (typeof max === "number") v3_set("max_ff_range", max);
-			} catch {}
-		}
-		if (!v3_has("faction_filter_state")) {
-			const sort_order = v2_get((v2_get("factions-col-display") ?? "battle_stats") === "fair_fight" ? "factions-ff-sort-order" : "factions-est-sort-order");
-			if (sort_order === "asc" || sort_order === "desc") v3_set("faction_filter_state", { sortBy: sort_order === "asc" ? "ff-asc" : "ff-desc" });
-		}
-	}
-	function clear_v2_data() {
-		localStorage.removeItem("limited_key");
-		const to_delete = Object.keys(localStorage).filter((k) => k.startsWith(V2_PREFIX));
-		for (const key of to_delete) localStorage.removeItem(key);
-		try {
-			indexedDB.deleteDatabase(V2_IDB_NAME);
-		} catch {}
-	}
 	var settings_exports = __exportAll({ default: () => settings_default });
 	init_ffconfig();
 	init_logger();
+	init_migrate();
 	var settings_default = {
 		name: "FFScouter settings panel",
 		description: "Give users a FFScouter settings box injected on the profile page",
@@ -10977,53 +11500,64 @@
 			panel.odInsuranceEnabled = ffconfig.od_insurance_enabled;
 			panel.addEventListener("ff-save", async (e) => {
 				const detail = e.detail;
-				ffconfig.key = detail.apiKey;
-				ffconfig.low_ff_range = detail.lowRange;
-				ffconfig.high_ff_range = detail.highRange;
-				ffconfig.max_ff_range = detail.maxRange;
-				ffconfig.chain_button_enabled = detail.chainButtonEnabled;
-				ffconfig.chain_link_type = detail.chainLinkType;
-				ffconfig.chain_tab_type = detail.chainTabType;
-				ffconfig.chain_ff_target = detail.chainFFTarget;
-				ffconfig.chain_min_level = detail.chainMinLevel;
-				ffconfig.chain_max_level = detail.chainMaxLevel;
-				ffconfig.chain_inactive = detail.chainInactive;
-				ffconfig.chain_min_ff = detail.chainMinFF;
-				ffconfig.chain_max_ff = detail.chainMaxFF;
-				ffconfig.chain_factionless = detail.chainFactionless;
-				ffconfig.ff_history_enabled = detail.ffHistoryEnabled;
-				ffconfig.factions_col_display = detail.factionsColDisplay;
-				ffconfig.war_col_display = detail.warColDisplay;
-				ffconfig.mini_profile_display = detail.miniProfileDisplay;
-				ffconfig.debug_logs = detail.debugLogs;
-				if (detail.debugLogs) logger_default.setLevel(LogLevel.DEBUG);
-				else logger_default.setLevel(LogLevel.INFO);
-				ffconfig.analytics_enabled = detail.analyticsEnabled;
-				ffconfig.network_interception_enabled = detail.networkInterceptionEnabled;
-				ffconfig.gauge_marker_type = detail.gaugeMarkerType;
-				ffconfig.gauge_marker_scale = detail.gaugeMarkerScale;
-				ffconfig.gauge_marker_border_width = detail.gaugeMarkerBorderWidth;
-				ffconfig.gauge_marker_justify = detail.gaugeMarkerJustify;
+				try {
+					await ffconfig.update({
+						key: detail.apiKey,
+						low_ff_range: detail.lowRange,
+						high_ff_range: detail.highRange,
+						max_ff_range: detail.maxRange,
+						chain_button_enabled: detail.chainButtonEnabled,
+						chain_link_type: detail.chainLinkType,
+						chain_tab_type: detail.chainTabType,
+						chain_ff_target: detail.chainFFTarget,
+						chain_min_level: detail.chainMinLevel,
+						chain_max_level: detail.chainMaxLevel,
+						chain_inactive: detail.chainInactive,
+						chain_min_ff: detail.chainMinFF,
+						chain_max_ff: detail.chainMaxFF,
+						chain_factionless: detail.chainFactionless,
+						ff_history_enabled: detail.ffHistoryEnabled,
+						factions_col_display: detail.factionsColDisplay,
+						war_col_display: detail.warColDisplay,
+						mini_profile_display: detail.miniProfileDisplay,
+						debug_logs: detail.debugLogs,
+						analytics_enabled: detail.analyticsEnabled,
+						network_interception_enabled: detail.networkInterceptionEnabled,
+						gauge_marker_type: detail.gaugeMarkerType,
+						gauge_marker_scale: detail.gaugeMarkerScale,
+						gauge_marker_border_width: detail.gaugeMarkerBorderWidth,
+						gauge_marker_justify: detail.gaugeMarkerJustify,
+						color_scheme: detail.colorScheme,
+						war_quick_attack_action: detail.warQuickAttackAction,
+						status_attack_links_enabled: detail.statusAttackLinksEnabled,
+						debug_disable_pda_http: detail.debugDisablePdaHttp,
+						debug_force_react_fallback: detail.debugForceReactFallback,
+						settings_panel_own_profile_only: detail.settingsPanelOwnProfileOnly,
+						faction_filter_enabled: detail.factionFilterEnabled,
+						war_filter_enabled: detail.warFilterEnabled,
+						stat_distribution_badge_enabled: detail.statDistributionBadgeEnabled,
+						bounty_board_enabled: detail.bountyBoardEnabled,
+						bounty_attack_action: detail.bountyAttackAction,
+						od_insurance_enabled: detail.odInsuranceEnabled
+					});
+				} catch (err) {
+					logger_default.error("Failed to save settings", err);
+					toast("Settings were not saved. Try again.", TOAST_LEVEL.ERROR);
+					return;
+				}
 				document.body.style.setProperty("--ffscouter-marker-scale", `${detail.gaugeMarkerScale / 100}`);
-				ffconfig.color_scheme = detail.colorScheme;
-				ffconfig.war_quick_attack_action = detail.warQuickAttackAction;
-				ffconfig.status_attack_links_enabled = detail.statusAttackLinksEnabled;
-				ffconfig.debug_disable_pda_http = detail.debugDisablePdaHttp;
-				ffconfig.debug_force_react_fallback = detail.debugForceReactFallback;
-				ffconfig.settings_panel_own_profile_only = detail.settingsPanelOwnProfileOnly;
-				ffconfig.faction_filter_enabled = detail.factionFilterEnabled;
-				ffconfig.war_filter_enabled = detail.warFilterEnabled;
-				ffconfig.stat_distribution_badge_enabled = detail.statDistributionBadgeEnabled;
-				ffconfig.bounty_board_enabled = detail.bountyBoardEnabled;
-				ffconfig.bounty_attack_action = detail.bountyAttackAction;
-				ffconfig.od_insurance_enabled = detail.odInsuranceEnabled;
 				panel.isPremium = await check_key_status.is_premium(true);
 				panel.isKeyRegistered = await check_key_status.is_registered(false);
 				toast("Settings saved successfully!");
-				window.dispatchEvent(new CustomEvent("ff-config-updated"));
 			});
-			panel.addEventListener("ff-reset", () => {
-				ffconfig.reset();
+			panel.addEventListener("ff-reset", async () => {
+				try {
+					await ffconfig.reset();
+				} catch (err) {
+					logger_default.error("Failed to reset settings", err);
+					toast("Settings were not reset. Try again.", TOAST_LEVEL.ERROR);
+					return;
+				}
 				panel.apiKey = ffconfig.key || "";
 				panel.lowRange = ffconfig.low_ff_range;
 				panel.highRange = ffconfig.high_ff_range;
@@ -11063,7 +11597,6 @@
 				panel.bountyAttackAction = ffconfig.bounty_attack_action;
 				panel.odInsuranceEnabled = ffconfig.od_insurance_enabled;
 				toast("Settings reset to defaults!");
-				window.dispatchEvent(new CustomEvent("ff-config-updated"));
 			});
 			panel.addEventListener("ff-clear-cache", async () => {
 				try {
@@ -11387,6 +11920,7 @@
 		httpInterceptors.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
 	}
 	_css(".ffscouter-gauge{padding:0;display:block;position:relative}.ffscouter-arrow,.ffscouter-preview-arrow{width:var(--ffscouter-arrow-width);object-fit:cover;pointer-events:none}.ffscouter-arrow{padding:0;display:block}.ffscouter-preview-arrow{vertical-align:middle;display:inline-block}.ffscouter-marker-wrapper{pointer-events:none;transform:translate(var(--ffscouter-marker-tx,-50%), var(--ffscouter-marker-ty,-30%));z-index:10;line-height:0;display:inline-block;position:absolute}.ffscouter-gauge[data-ffscouter-band-side=left]>.ffscouter-marker-wrapper{left:calc(var(--ffscouter-marker-actual-width,var(--ffscouter-arrow-width)) / 2 + var(--band-percent) * ( 100% - var(--ffscouter-marker-actual-width,var(--ffscouter-arrow-width)) ) / 100);--ffscouter-marker-tx:-50%}.ffscouter-gauge[data-ffscouter-band-side=right]>.ffscouter-marker-wrapper{right:calc(var(--ffscouter-marker-actual-width,var(--ffscouter-arrow-width)) / 2 + (100 - var(--band-percent)) * ( 100% - var(--ffscouter-marker-actual-width,var(--ffscouter-arrow-width)) ) / 100 + .35 * var(--ffscouter-source-marker-size));--ffscouter-marker-tx:50%}.ffscouter-gauge[data-ffscouter-attach-mode=honor-bar]>.ffscouter-marker-wrapper{--ffscouter-marker-ty:-30%;top:0}.ffscouter-gauge[data-ffscouter-attach-mode=fallback]>.ffscouter-marker-wrapper{--ffscouter-marker-ty:0%;margin:auto 0;top:0;bottom:0}.ffscouter-bubble,.ffscouter-preview-bubble{min-width:2.5882em;height:1.6471em;line-height:1.4118;font-size:var(--ffscouter-bubble-font-size);text-align:center;box-sizing:border-box;white-space:nowrap;text-shadow:0 1px 1px #00000080;border:1px solid #0006;border-radius:999px;justify-content:center;align-items:center;padding:0 .4706em;font-family:Geneva,Arial,sans-serif;font-weight:700;display:inline-flex;box-shadow:0 1px 2px #0000004d}.ffscouter-bubble{pointer-events:none}.ffscouter-preview-bubble{vertical-align:middle}.ffscouter-source-marker{top:calc(-.35 * var(--ffscouter-source-marker-size));right:calc(-.35 * var(--ffscouter-source-marker-size));width:var(--ffscouter-source-marker-size);height:var(--ffscouter-source-marker-size);pointer-events:auto;position:absolute;overflow:visible}.ffscouter-preview-marker-slot{display:inline-block;position:relative}.ffscouter-inline-source-marker{float:none!important;vertical-align:middle!important;width:16px!important;height:16px!important;margin:0 0 0 4px!important;display:inline-block!important;position:static!important}.ffscouter-marker-preview{--ffscouter-arrow-width:calc(20px * var(--ffscouter-marker-scale));--ffscouter-bubble-font-size:calc(8.5px * var(--ffscouter-marker-scale));--ffscouter-source-marker-size:calc(12px * var(--ffscouter-marker-scale));align-items:center;gap:10px;display:inline-flex}.ffscouter-mini-desc{padding:0 5px}.ffscouter-swatch-row{gap:3px;display:inline-flex}.ffscouter-swatch{width:20px;height:13px;display:inline-block}body{--ffscouter-bg-color:#f0f0f0;--ffscouter-alt-bg-color:#fff;--ffscouter-border-color:#ccc;--ffscouter-input-color:#ccc;--ffscouter-text-color:#000;--ffscouter-hover-color:#ddd;--ffscouter-glow-color:#4caf50;--ffscouter-success-color:#4caf50;--ffscouter-status-okay-color:#2e7d32;--ffscouter-status-out-color:#c62828;--ffscouter-status-away-color:#1565c0;--ffscouter-marker-scale:1;--ffscouter-arrow-width:calc(20px * var(--ffscouter-marker-scale));--ffscouter-bubble-font-size:calc(8.5px * var(--ffscouter-marker-scale));--ffscouter-source-marker-size:calc(12px * var(--ffscouter-marker-scale));--ffscouter-stat-badge-outline-color:#fff}body.dark-mode{--ffscouter-bg-color:#333;--ffscouter-alt-bg-color:#383838;--ffscouter-border-color:#444;--ffscouter-input-color:#504f4f;--ffscouter-text-color:#ccc;--ffscouter-hover-color:#555;--ffscouter-glow-color:#4caf50;--ffscouter-success-color:#4caf50;--ffscouter-status-okay-color:#81c784;--ffscouter-status-out-color:#ef7070;--ffscouter-status-away-color:#64b5f6;--ffscouter-stat-badge-outline-color:#000}ff-settings-panel{display:block}.profile-status{position:relative}.ff-flight-element{z-index:2;position:absolute;bottom:2px;right:10px}.ff-scouter-profile-flight-info{text-align:right;color:#fff;text-shadow:0 1px 2px #000000d9;font-size:11px;line-height:1.25;display:inline-block}.profile-status .ff-scouter-profile-flight-info a{color:#fff;text-decoration:underline}.ffscouter-cell{cursor:pointer!important;position:relative!important;overflow:visible!important}.faction-war .ffscouter-cell{float:left!important;box-sizing:border-box!important;text-align:center!important;z-index:10!important;border-radius:3px!important;width:32px!important;height:20px!important;margin:7px 4px!important;padding:0!important;font-size:11px!important;font-weight:700!important;line-height:20px!important}.ffscouter-stat-badge{width:12px!important;height:12px!important;color:var(--ffscouter-text-color)!important;pointer-events:none!important;z-index:11!important;position:absolute!important;top:6px!important;overflow:visible!important}.faction-war .ffscouter-stat-badge{top:0!important}.ffscouter-stat-badge path{stroke:var(--ffscouter-stat-badge-outline-color)!important;stroke-width:1px!important;stroke-linejoin:round!important;paint-order:stroke fill!important}.ffscouter-stat-badge--left{left:0!important;transform:translate(-50%,-50%)!important}.ffscouter-stat-badge--right{right:0!important;transform:translate(50%,-50%)!important}.faction-war .ffscouter-header,.table-header .ffscouter-header{float:left!important;text-align:center!important;cursor:pointer!important;background-color:#0000!important;width:38px!important;padding:0!important;font-size:12px!important;font-weight:700!important}:is(.faction-war:has(.ffscouter-header[data-ffscouter-sort]) [class*=sortIcon___]:not(.ffscouter-sort-icon),.members-list:has(.ffscouter-header[data-ffscouter-sort]) [class*=sortIcon___]:not(.ffscouter-sort-icon)){visibility:hidden!important}[data-ffscouter-hidden],.faction-war[data-ffscouter-hide-level=true] .level:not(.ffscouter-cell):not(.ffscouter-header),.faction-war[data-ffscouter-hide-status=true] .status,.faction-war[data-ffscouter-hide-score=true] .points{display:none!important}.faction-war[data-ffscouter-col-display=fair_fight]:not([data-ffscouter-hide-level=true]) .level:not(.ffscouter-cell):not(.ffscouter-header),.faction-war[data-ffscouter-col-display=battle_stats]:not([data-ffscouter-hide-level=true]) .level:not(.ffscouter-cell):not(.ffscouter-header){width:29px!important}.faction-war[data-ffscouter-col-display=fair_fight]:not([data-ffscouter-hide-level=true]) .status,.faction-war[data-ffscouter-col-display=battle_stats]:not([data-ffscouter-hide-level=true]) .status{width:50px!important}.faction-war[data-ffscouter-col-display=fair_fight]:not([data-ffscouter-hide-level=true]) .points,.faction-war[data-ffscouter-col-display=battle_stats]:not([data-ffscouter-hide-level=true]) .points{width:38px!important}.members-list[data-ffscouter-col-display=fair_fight] .table-cell.position,.members-list[data-ffscouter-col-display=battle_stats] .table-cell.position{width:15%!important}@media (width>=784px){.members-list[data-ffscouter-col-display=fair_fight] .table-cell.position,.members-list[data-ffscouter-col-display=battle_stats] .table-cell.position{width:10%!important}}:is(.members-list li.enemy:has(>.tt-stats-estimate),.members-list li.your:has(>.tt-stats-estimate),.members-list li.enemy:has(>div.clear~*),.members-list li.your:has(>div.clear~*)){padding-bottom:22px!important;position:relative!important}.members-list li.enemy>.tt-stats-estimate,.members-list li.your>.tt-stats-estimate,.members-list li.enemy>div.clear~*,.members-list li.your>div.clear~*{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;width:calc(100% - 20px)!important;height:18px!important;font-size:11px!important;line-height:18px!important;display:block!important;position:absolute!important;bottom:2px!important;left:10px!important}body[data-ff-status-attack-enabled=true] [class*=userStatusWrap__],body[data-ff-status-attack-enabled=true] li[id^=icon][id*=-profile-].user-status-16-Online,body[data-ff-status-attack-enabled=true] li[id^=icon][id*=-profile-].user-status-16-Away,body[data-ff-status-attack-enabled=true] li[id^=icon][id*=-profile-].user-status-16-Offline,body[data-ff-status-attack-enabled=true] #profile-mini-root li[id^=icon][id*=-mini-profile-].user-status-16-Online,body[data-ff-status-attack-enabled=true] #profile-mini-root li[id^=icon][id*=-mini-profile-].user-status-16-Away,body[data-ff-status-attack-enabled=true] #profile-mini-root li[id^=icon][id*=-mini-profile-].user-status-16-Offline,body[data-ff-status-attack-enabled=true] li[id^=icon][id*=___].iconShow.ffscouter-forum-status,body[data-ff-status-attack-enabled=true] .status>[class$=-status],body[data-ff-status-attack-enabled=true] .left-side ul.singleicon li[id^=icon][id*=___].iconShow,body[data-ff-status-attack-enabled=true] .user-info-list-wrap ul.singleicon li[id^=icon][id*=___].iconShow,body[data-ff-status-attack-enabled=true] [class*=dataGridRow__] [class*=status__]>span{cursor:crosshair!important}body[data-ff-status-attack-enabled=true] [class*=dataGridRow__] ul#iconTray li[id^=icon][id*=___].iconShow:has(>a[aria-label=Online]){cursor:crosshair!important}body[data-ff-status-attack-enabled=true] [class*=dataGridRow__] ul#iconTray li[id^=icon][id*=___].iconShow:has(>a[aria-label=Idle]){cursor:crosshair!important}body[data-ff-status-attack-enabled=true] [class*=dataGridRow__] ul#iconTray li[id^=icon][id*=___].iconShow:has(>a[aria-label=Offline]){cursor:crosshair!important}body[data-ff-status-attack-enabled=true] [class*=userStatusWrap__]{position:relative}body[data-ff-status-attack-enabled=true] [class*=userStatusWrap__]:after{content:\"\";position:absolute;inset:-3px}.d .job-lists-wrap .item>li.company,.d .job-lists-wrap .item>li.director,.d .job-lists-wrap .item>li.salary,.d .job-lists-wrap .item>li.ranks{margin-bottom:0!important;padding-bottom:0!important}.d .users-list.links .user-wrap.ffscouter-gauge{margin-top:0!important;margin-bottom:0!important;padding-top:0!important;padding-bottom:0!important}a.user.faction img{will-change:transform}");
+	init_ffconfig();
 	init_logger();
 	var log = logger_default.child("boot");
 	var INJECTION_KEY = "__FF_SCOUTER_V2_INJECTED__";
@@ -11409,8 +11943,8 @@
 			return;
 		}
 		document.documentElement.setAttribute(INJECTION_KEY, "1");
-		log.info("Initializing", "3.6-beta1");
-		run_migration();
+		await ffconfig.load();
+		log.info("Initializing", "3.6-beta2");
 		if (ffscouter.analytics_enabled) {
 			if (typeof unsafeWindow !== "undefined") unsafeWindow.ffscouter = ffscouter;
 			window.ffscouter = ffscouter;
