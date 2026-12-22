@@ -109,10 +109,6 @@ const same_ids = (a: readonly number[], b: readonly number[]) => {
   return a.length === b.length && a.every((id) => in_b.has(id));
 };
 
-// Every plans load goes through here (the first one on mount, and each open
-// or Retry in the modal), so a change in the covered items updates the rows.
-// One function for the life of the module, so the component's mount effect
-// does not run again on a render.
 async function load_auto_od_payouts(): Promise<void> {
   const next = await check_key_status.auto_od_insurance_payouts();
   if (mounted && next !== auto_od_payouts) {
@@ -121,6 +117,10 @@ async function load_auto_od_payouts(): Promise<void> {
   }
 }
 
+// Every plans load goes through here (the first one on mount, and each open
+// or Retry in the modal), so a change in the covered items updates the rows.
+// One function for the life of the module, so the component's mount effect
+// does not run again on a render.
 async function load_plans() {
   void load_auto_od_payouts();
   const state = await od_insurance_plans.get();
