@@ -59,11 +59,14 @@ export class CheckKeyStatus {
   auto_od_insurance_payouts = (force: boolean = false) =>
     this.read_field("auto_od_insurance_payouts", force);
 
-  private async read_field(field: keyof FFCheckSuccess, force: boolean) {
+  private async read_field<K extends keyof FFCheckSuccess>(
+    field: K,
+    force: boolean,
+  ): Promise<FFCheckSuccess[K] | null> {
     try {
       const status = await this.check_key_status(force);
-      if (!status) return null;
-      return status.auto_od_insurance_payouts ?? null;
+      if (status === null) return null;
+      return status[field] ?? null;
     } catch (err) {
       log.warn(`Failed to read ${field} from the status check:`, err);
       return null;

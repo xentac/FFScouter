@@ -134,6 +134,23 @@ test("is_premium returns correct premium state", async () => {
   expect(await checkKeyStatusHelper.is_premium(true)).toBe(null);
 });
 
+test("is_registered returns correct registration state", async () => {
+  vi.mocked(check_key).mockResolvedValue({
+    result: { ...mockCheckSuccess, is_registered: true },
+    blank: false,
+  });
+  expect(await checkKeyStatusHelper.is_registered()).toBe(true);
+
+  vi.mocked(check_key).mockResolvedValue({
+    result: { ...mockCheckSuccess, is_registered: false },
+    blank: false,
+  });
+  expect(await checkKeyStatusHelper.is_registered(true)).toBe(false);
+
+  vi.mocked(check_key).mockResolvedValue({ blank: true });
+  expect(await checkKeyStatusHelper.is_registered(true)).toBe(null);
+});
+
 test("auto_od_insurance_payouts returns the automatic detection state", async () => {
   vi.mocked(check_key).mockResolvedValue({
     result: { ...mockCheckSuccess, auto_od_insurance_payouts: true },
