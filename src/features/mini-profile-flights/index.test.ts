@@ -87,3 +87,31 @@ test("only fetches flights for a travelling player", async () => {
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(ffscouter.get_flights).toHaveBeenCalledWith(123456);
 });
+
+test("stops fetching when the mini-profile moves to a grounded player", async () => {
+  vi.mocked(check_key_status.is_premium).mockResolvedValue(true);
+  vi.mocked(ffscouter.get_flights).mockResolvedValue({
+    player_id: 123456,
+    current: null,
+    recent_flights: [],
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  const { root } = buildMiniRoot(true);
+  document.body.appendChild(root);
+  await miniProfileFlights.run();
+  await settle();
+  const tracker = root.querySelector(".ff-flight-element");
+  expect(tracker?.childElementCount).toBe(1);
+
+  const next = buildMiniRoot(false).root;
+  next.querySelector("a")?.setAttribute("href", "/profiles.php?XID=654321");
+  root.replaceChildren(...next.childNodes);
+  await settle();
+
+  // An empty tracker is unmounted, so its polling timers are gone.
+  expect(tracker?.childElementCount).toBe(0);
+  expect(root.querySelector(".ff-flight-element")).toBeNull();
+  expect(ffscouter.clear_flight_cache).toHaveBeenCalledWith(654321);
+  expect(ffscouter.get_flights).not.toHaveBeenCalledWith(654321);
+});

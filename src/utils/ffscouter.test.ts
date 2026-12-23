@@ -915,6 +915,128 @@ test("get_flights rejects every player in a failed batch", async () => {
   await c.delete_db();
 });
 
+// A cache with no flights that accepts every write.
+const empty_flight_cache = (name: string) => {
+  const c = new FFCache(name);
+  vi.spyOn(c, "get_flight").mockResolvedValue(null);
+  vi.spyOn(c, "clean_expired").mockResolvedValue();
+  const update = vi.spyOn(c, "update_flight").mockResolvedValue();
+  return { c, update };
+};
+
+test("a caller that joins while the batch is in flight gets its answer", async () => {
+  const { c } = empty_flight_cache("test-scouter-flights-join");
+  const f = new FFScouter(config, c);
+  const flying = flying_leg(810);
+  let answer!: (r: ReturnType<typeof batch_of>) => void;
+  vi.mocked(query_flights_batch).mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+
+  const first = f.get_flights(810);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(query_flights_batch).toHaveBeenCalledTimes(1);
+
+  const joined = f.get_flights(810);
+  await vi.advanceTimersByTimeAsync(0);
+  answer(batch_of(flying));
+
+  expect(await first).toEqual(flying);
+  expect(await joined).toEqual(flying);
+  await vi.runAllTimersAsync();
+  expect(query_flights_batch).toHaveBeenCalledTimes(1);
+
+  await c.delete_db();
+});
+
+test("a failed batch does not stop the players queued behind it", async () => {
+  const { c } = empty_flight_cache("test-scouter-flights-after-failure");
+  const f = new FFScouter(config, c);
+  vi.mocked(query_flights_batch)
+    .mockRejectedValueOnce(new Error("API offline"))
+    .mockResolvedValueOnce(batch_of());
+
+  const ids = Array.from({ length: 101 }, (_, i) => 2000 + i);
+  const settled = Promise.allSettled(ids.map((id) => f.get_flights(id)));
+  await vi.runAllTimersAsync();
+  const results = await settled;
+
+  expect(query_flights_batch).toHaveBeenCalledTimes(2);
+  expect(query_flights_batch).toHaveBeenLastCalledWith("a", [2100]);
+  expect(
+    results.slice(0, 100).every((result) => result.status === "rejected"),
+  ).toBe(true);
+  expect(results[100]?.status).toBe("fulfilled");
+
+  await c.delete_db();
+});
+
+test("the limits of one batch pause the next until they reset", async () => {
+  const { c } = empty_flight_cache("test-scouter-flights-batch-limits");
+  const f = new FFScouter(config, c);
+  vi.mocked(query_flights_batch).mockResolvedValue({
+    ...batch_of(),
+    limits: {
+      reset_time: new Date(Date.now() + 30_000),
+      remaining: 50,
+      rate_limit: 100,
+      this_minute: 50,
+    },
+  });
+
+  const ids = Array.from({ length: 101 }, (_, i) => 3000 + i);
+  const all = Promise.all(ids.map((id) => f.get_flights(id)));
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(query_flights_batch).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(query_flights_batch).toHaveBeenCalledTimes(2);
+  expect(await all).toHaveLength(101);
+
+  await c.delete_db();
+});
+
+test("a flight cache failure does not fail the batch", async () => {
+  const { c, update } = empty_flight_cache("test-scouter-flights-cache-fail");
+  update.mockRejectedValue(new Error("IndexedDB unavailable"));
+  const f = new FFScouter(config, c);
+  const flying = flying_leg(811);
+  vi.mocked(query_flights_batch).mockResolvedValue(batch_of(flying));
+
+  const results = Promise.all([f.get_flights(811), f.get_flights(812)]);
+  await vi.runAllTimersAsync();
+  const [in_air, grounded] = await results;
+
+  expect(in_air).toEqual(flying);
+  expect(grounded.rechecking).toBe(true);
+
+  await c.delete_db();
+});
+
+test("the flight cache lifetime and recheck times read the injected clock", async () => {
+  const { c, update } = empty_flight_cache("test-scouter-flights-clock");
+  // Far from Date.now, so a direct read of it gives other values.
+  const f = new FFScouter(config, c, { now: () => TTL_TEST_NOW });
+  vi.mocked(query_flights_batch).mockResolvedValue(
+    batch_of({ player_id: 813, current: leg(5000, 6000), recent_flights: [] }),
+  );
+
+  const results = Promise.all([f.get_flights(813), f.get_flights(814)]);
+  await vi.runAllTimersAsync();
+  const [, grounded] = await results;
+
+  expect(update).toHaveBeenCalledWith(
+    expect.objectContaining({ player_id: 813 }),
+    5000 * 1000,
+  );
+  expect(grounded.next_retry_at).toBe(TTL_TEST_NOW + 60 * 1000);
+  expect(grounded.recheck_until).toBe(TTL_TEST_NOW + 3 * 60 * 1000);
+
+  await c.delete_db();
+});
+
 test("get_flights rejects the batch on a blank response", async () => {
   const c = new FFCache("test-scouter-flights-batch-blank");
   const f = new FFScouter(config, c);

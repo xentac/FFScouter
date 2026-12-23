@@ -572,9 +572,20 @@ export const query_flights_batch = async (
     );
   }
 
-  const result = new Map<PlayerId, Flight | null>();
-  for (const entry of ff_response.flights) {
-    result.set(entry.player_id, entry.current ?? null);
+  // Start from null, so the result has an entry for every requested player.
+  // An entry for another ID, or one that is not an object, is ignored. A trip
+  // that is not an object reads as no trip.
+  const result = new Map<PlayerId, Flight | null>(
+    targets.map((id) => [id, null]),
+  );
+  const requested = new Set<unknown>(targets);
+  for (const entry of ff_response.flights as unknown[]) {
+    if (!is_object<FlightsBatchSuccess["flights"][number]>(entry)) continue;
+    if (!requested.has(entry.player_id)) continue;
+    result.set(
+      entry.player_id as PlayerId,
+      is_object<Flight>(entry.current) ? (entry.current as Flight) : null,
+    );
   }
 
   return { result, blank: false, limits: limits };

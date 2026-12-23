@@ -25,6 +25,7 @@ import {
   type OdInsurancePlan,
   type OdInsurancePlansResponse,
   query_bounty_seller_board,
+  query_flights_batch,
   query_od_insurance_plans,
   query_stats,
   submit_bounty_seller_claim,
@@ -206,11 +207,13 @@ describe("query_stats properties", () => {
 // ============================================================================
 // The other API calls
 // ============================================================================
-// check_key, the bounty seller calls, and the OD Insurance plans call. Each one reads a status, a body, and rate-limit headers that
+// check_key, query_flights_batch, the bounty seller calls, and the OD
+// Insurance plans call. Each one reads a status, a body, and rate-limit headers that
 // the script does not control.
 
 type CallName =
   | "check_key"
+  | "query_flights_batch"
   | "query_bounty_seller_board"
   | "accept_bounty_seller_policy"
   | "submit_bounty_seller_claim"
@@ -242,11 +245,38 @@ const CHECK_KEY_BODY: FFCheckSuccess = {
   auto_od_insurance_payouts: false,
 };
 
+// The players that each query_flights_batch call asks for.
+const FLIGHT_TARGETS: PlayerId[] = [1, 2];
+
+// One player in the air and one with no trip, from the example in the spec
+// of the player-flights/batch endpoint.
+const FLIGHTS_BATCH_BODY = {
+  flights: [
+    {
+      player_id: 1,
+      current: {
+        takeoff_time: 1_710_000_000,
+        status_description: "Traveling to Japan",
+        earliest_arrival_time: 1_710_007_200,
+        latest_arrival_time: 1_710_010_800,
+        travel_method: "Airline",
+        book_likely_being_used: true,
+      },
+    },
+    { player_id: 2, current: null },
+  ],
+};
+
 const CALLS: Record<CallName, CallSpec> = {
   check_key: {
     run: (requester) => check_key("key", requester),
     ok_statuses: [200],
     valid_body: CHECK_KEY_BODY,
+  },
+  query_flights_batch: {
+    run: (requester) => query_flights_batch("key", FLIGHT_TARGETS, requester),
+    ok_statuses: [200],
+    valid_body: FLIGHTS_BATCH_BODY,
   },
   query_bounty_seller_board: {
     run: (requester) => query_bounty_seller_board("key", requester),
@@ -747,7 +777,10 @@ type Fields<T> = { [K in keyof T]?: unknown };
 const is_record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-type ShapeCall = Exclude<CallName, "query_od_insurance_plans">;
+type ShapeCall = Exclude<
+  CallName,
+  "query_flights_batch" | "query_od_insurance_plans"
+>;
 
 // The top-level shape of each resolved result, from its response type.
 // Callers read these fields without a check. Each entry has a 200 body that
@@ -802,6 +835,22 @@ const RESULT_SHAPES: Record<
   },
 };
 
+// One entry of a flights batch: any JSON value, or an entry whose ID and
+// trip are each right, wrong, or missing.
+const flights_entry_arb: fc.Arbitrary<unknown> = fc.oneof(
+  fc.jsonValue(),
+  fc.record(
+    {
+      player_id: fc.oneof(player_id_arb, fc.jsonValue()),
+      current: fc.oneof(
+        fc.constant(FLIGHTS_BATCH_BODY.flights[0]?.current),
+        fc.jsonValue(),
+      ),
+    },
+    { requiredKeys: [] },
+  ),
+);
+
 describe("result shape properties", () => {
   // Rule: a resolved result has the top-level shape of its response type.
   // Source: the response types in api.ts, and #66, which set this rule for
@@ -824,6 +873,37 @@ describe("result shape properties", () => {
       },
     );
   }
+
+  // Rule: a resolved flights batch has one entry for each requested player
+  // and no others, and each entry is a trip object or null. A malformed
+  // entry never rejects the batch, because the other players share it.
+  // Source: FFApiFlightsBatchResponse, and #66, which set the same rule for
+  // query_stats.
+  test.prop([fc.array(flights_entry_arb, { maxLength: 6 })], {
+    examples: [
+      [[null]],
+      [[{ player_id: 1, current: 5 }]],
+      [[{ player_id: 99, current: {} }]],
+      [[{ player_id: "1", current: {} }]],
+    ],
+  })(
+    "a flights batch has one trip or null for each requested player",
+    async (flights) => {
+      const outcome = await call_outcome(
+        "query_flights_batch",
+        200,
+        JSON.stringify({ flights }),
+        "",
+      );
+      expect(outcome.resolved).toBe(true);
+      if (!outcome.resolved) return;
+      const result = outcome.result as Map<unknown, unknown>;
+      expect([...result.keys()]).toEqual(FLIGHT_TARGETS);
+      for (const current of result.values()) {
+        expect(current === null || is_record(current)).toBe(true);
+      }
+    },
+  );
 
   // Rule: a resolved plans list has a plans array of valid plans, and a
   // manager ID and name that are of their type or null. Source:
