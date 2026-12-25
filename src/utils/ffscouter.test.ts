@@ -462,7 +462,7 @@ test("get_flights cache miss success", async () => {
   expect(res).toEqual(mockFlight);
   expect(c.get_flight).toHaveBeenCalledWith(456);
   expect(query_flights_batch).toHaveBeenCalledWith("a", [456]);
-  expect(c.update_flight).toHaveBeenCalledWith(mockFlight, 1800000); // cached until earliest arrival, 1800s away
+  expect(c.update_flight).toHaveBeenCalledWith(mockFlight, 600000); // earliest arrival is 1800s away, so the 10 minute cap applies
   expect(c.clean_expired).toHaveBeenCalled();
 
   await c.delete_db();
@@ -645,7 +645,7 @@ test("get_flights cache hit rechecking after next_retry_at retries API (tracked)
 
   expect(res.rechecking).toBeUndefined();
   expect(res.current).not.toBeNull();
-  expect(spyUpdate).toHaveBeenCalledWith(mockFlight, 1800000); // cached until earliest arrival, 1800s away
+  expect(spyUpdate).toHaveBeenCalledWith(mockFlight, 600000); // earliest arrival is 1800s away, so the 10 minute cap applies
 
   await c.delete_db();
 });
@@ -745,8 +745,14 @@ const leg = (earliest_in_s: number | null, latest_in_s: number) => {
 
 test("flight estimates are cached until earliest arrival", async () => {
   // Far from the latest-arrival midpoint, so only the earliest rule fits
-  expect(await cached_ttl_for("test-ttl-early", leg(5000, 6000))).toBe(
-    5000 * 1000,
+  expect(await cached_ttl_for("test-ttl-early", leg(500, 6000))).toBe(
+    500 * 1000,
+  );
+});
+
+test("flight estimates are cached for 10 minutes at most", async () => {
+  expect(await cached_ttl_for("test-ttl-cap", leg(5000, 6000))).toBe(
+    10 * 60 * 1000,
   );
 });
 
@@ -791,7 +797,7 @@ test("a cached leg is replaced by a new takeoff once it expires", async () => {
   expect(res.current).toEqual(new_leg);
   expect(spyUpdate).toHaveBeenCalledWith(
     expect.objectContaining({ player_id: 701, current: new_leg }),
-    3000 * 1000,
+    10 * 60 * 1000,
   );
   await c.delete_db();
   now_spy.mockRestore();
@@ -1020,7 +1026,7 @@ test("the flight cache lifetime and recheck times read the injected clock", asyn
   // Far from Date.now, so a direct read of it gives other values.
   const f = new FFScouter(config, c, { now: () => TTL_TEST_NOW });
   vi.mocked(query_flights_batch).mockResolvedValue(
-    batch_of({ player_id: 813, current: leg(5000, 6000), recent_flights: [] }),
+    batch_of({ player_id: 813, current: leg(500, 6000), recent_flights: [] }),
   );
 
   const results = Promise.all([f.get_flights(813), f.get_flights(814)]);
@@ -1029,7 +1035,7 @@ test("the flight cache lifetime and recheck times read the injected clock", asyn
 
   expect(update).toHaveBeenCalledWith(
     expect.objectContaining({ player_id: 813 }),
-    5000 * 1000,
+    500 * 1000,
   );
   expect(grounded.next_retry_at).toBe(TTL_TEST_NOW + 60 * 1000);
   expect(grounded.recheck_until).toBe(TTL_TEST_NOW + 3 * 60 * 1000);

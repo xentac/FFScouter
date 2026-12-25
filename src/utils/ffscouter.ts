@@ -37,6 +37,8 @@ const RECHECK_WINDOW_DURATION = 3 * 60 * 1000; // 3 minutes
 const FINALIZED_NO_FLIGHT_TTL = 30 * 60 * 1000; // 30 minutes
 // FF Scouter caches flight responses for ~60s, so polling faster gains nothing
 const FLIGHT_LANDING_POLL_TTL = 60 * 1000;
+// Longest a trip is reused without asking again, however far off its arrival
+const FLIGHT_MAX_TTL = 10 * 60 * 1000;
 const FLIGHT_BATCH_DELAY = 100; // Window to collect concurrent callers into one batch
 const FLIGHT_PACING_DELAY = 1000; // 1 second pacing delay between batches
 const FLIGHT_QUOTA_RETRY_DELAY = 5000; // Re-check the quota after this long
@@ -190,11 +192,14 @@ export class FFScouter {
     }
   };
 
-  // A flight estimate never changes once FF Scouter issues it, and nobody
-  // can land before the earliest arrival, so a leg is safe to reuse until
-  // then. From earliest arrival on, the player may land (or land and take
-  // off again), so re-ask at the server's cache interval: the API answers
-  // with the same leg, a new leg, or null, and that answer replaces this one.
+  // We assume that a flight estimate never changes once FF Scouter issues it,
+  // and that nobody lands before the earliest arrival, so a leg is reused
+  // until then. The views clear the entry when they see the player is not
+  // flying, but they miss an early landing and new takeoff that happen while
+  // nobody is looking. FLIGHT_MAX_TTL limits how long that stale leg lasts.
+  // From earliest arrival on, the player may land (or land and take off
+  // again), so re-ask at the server's cache interval: the API answers with
+  // the same leg, a new leg, or null, and that answer replaces this one.
   private calculate_flight_cache_ttl = (
     result: PlayerFlightsResponse,
   ): number => {
@@ -206,7 +211,11 @@ export class FFScouter {
     if (typeof earliest !== "number") {
       return FLIGHT_LANDING_POLL_TTL;
     }
-    return Math.max(FLIGHT_LANDING_POLL_TTL, earliest * 1000 - this.now());
+    const until_earliest = earliest * 1000 - this.now();
+    return Math.min(
+      FLIGHT_MAX_TTL,
+      Math.max(FLIGHT_LANDING_POLL_TTL, until_earliest),
+    );
   };
 
   enqueue_flight_api = (
