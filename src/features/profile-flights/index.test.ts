@@ -59,9 +59,10 @@ test("fetches flights and shows the tracker for a travelling player", async () =
   const { desc } = buildStatus(true);
 
   await profileFlights.run();
-  await settle();
 
-  expect(ffscouter.get_flights).toHaveBeenCalledWith(123456);
+  await vi.waitFor(() =>
+    expect(ffscouter.get_flights).toHaveBeenCalledWith(123456),
+  );
   expect(desc.querySelector(".ff-flight-element")).not.toBeNull();
 });
 
@@ -73,13 +74,15 @@ test("starts fetching on takeoff and stops on landing", async () => {
   expect(ffscouter.get_flights).not.toHaveBeenCalled();
 
   status.className = "profile-status travelling";
-  await settle();
-  expect(ffscouter.get_flights).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() =>
+    expect(ffscouter.get_flights).toHaveBeenCalledTimes(1),
+  );
   expect(desc.querySelector(".ff-flight-element")).not.toBeNull();
 
   status.className = "profile-status okay";
-  await settle();
-  expect(desc.querySelector(".ff-flight-element")).toBeNull();
+  await vi.waitFor(() =>
+    expect(desc.querySelector(".ff-flight-element")).toBeNull(),
+  );
   expect(document.querySelector(".ff-scouter-profile-flight-info")).toBeNull();
   expect(ffscouter.clear_flight_cache).toHaveBeenCalledWith(123456);
 });
