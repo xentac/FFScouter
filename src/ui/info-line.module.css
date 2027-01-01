@@ -12,6 +12,14 @@
   display: inline-block;
 }
 
+/* One part of the line, which never wraps inside itself. */
+.ffscouter-info-line__segment {
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: normal;
+  font-style: normal;
+}
+
 .ffscouter-info-line__premium-upgrade {
   display: block;
   margin-top: 4px;
@@ -38,9 +46,8 @@
    The approved prototype survived only because it used inline styles;
    !important is this repo's established equivalent (see styles.css). */
 
-/* The freshness text inside the badge, promoted to a toggle button: keeps the
-   badge's own font/colors, signalling interactivity via the dotted underline
-   alone — the badge around it stays a plain non-clickable span. */
+/* The estimate's age, promoted to a toggle button: keeps the line's own
+   font/colors, signalling interactivity via the dotted underline alone. */
 .ffscouter-info-line__freshness-trigger {
   appearance: none !important;
   background: none !important;

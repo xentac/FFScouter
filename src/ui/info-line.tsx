@@ -7,14 +7,15 @@ import {
 import { ffscouter } from "@utils/ffscouter";
 import logger from "@utils/logger";
 import {
+  format_compact_age,
   format_difficulty_text,
   format_ff_score,
-  format_relative_time,
+  format_top_stats,
   get_contrast_color,
   get_ff_colour,
   get_source_marker,
 } from "@utils/strings";
-import type { FFData, PlayerId } from "@utils/types";
+import type { FFData, FFDataComplete, PlayerId } from "@utils/types";
 import { useEffect, useState } from "react";
 import {
   EstimateExplainerCard,
@@ -79,7 +80,7 @@ export function FFHeaderLine({ playerId, showExplainer = false }: Props) {
   if (data === null) {
     return (
       <>
-        <span className={styles["ffscouter-info-line__label"]}>FairFight:</span>
+        <span className={styles["ffscouter-info-line__label"]}>FFS:</span>
         <span style={{ fontStyle: "italic" }}>Loading...</span>
       </>
     );
@@ -88,7 +89,7 @@ export function FFHeaderLine({ playerId, showExplainer = false }: Props) {
   if (data.no_data) {
     return (
       <>
-        <span className={styles["ffscouter-info-line__label"]}>FairFight:</span>
+        <span className={styles["ffscouter-info-line__label"]}>FFS:</span>
         <span
           className={styles["ffscouter-info-line__badge"]}
           style={{ background: "#444", color: "#fff" }}
@@ -113,96 +114,117 @@ export function FFHeaderLine({ playerId, showExplainer = false }: Props) {
     );
   }
 
-  const ffString = format_ff_score(data);
-  const difficulty = format_difficulty_text(data);
-  const fresh = format_relative_time(extract_last_updated(data));
+  return (
+    <EstimateLine
+      data={data}
+      showUpgrade={
+        !premiumLoading &&
+        isPremium === false &&
+        data.premium_insights_available
+      }
+      showExplainer={showExplainer}
+      explainerOpen={explainerOpen}
+      onToggleExplainer={toggleExplainer}
+      onCloseExplainer={() => setExplainerOpen(false)}
+    />
+  );
+}
+
+type EstimateLineProps = {
+  data: FFDataComplete;
+  showUpgrade: boolean;
+  showExplainer: boolean;
+  explainerOpen: boolean;
+  onToggleExplainer: () => void;
+  onCloseExplainer: () => void;
+};
+
+function EstimateLine({
+  data,
+  showUpgrade,
+  showExplainer,
+  explainerOpen,
+  onToggleExplainer,
+  onCloseExplainer,
+}: EstimateLineProps) {
+  const age = format_compact_age(extract_last_updated(data));
+  const topStats = data.distribution
+    ? format_top_stats(data.distribution, age)
+    : "";
   const backgroundColor = get_ff_colour(data);
   const textColor = get_contrast_color(backgroundColor);
   const sourceMarker = get_source_marker(extract_source(data));
+  const segment = styles["ffscouter-info-line__segment"];
+  // With the explainer on, the age is one of the two card triggers (the other
+  // is the glyph). Under a day old there is no age, so the glyph is the sole
+  // trigger.
+  const ageNode = showExplainer ? (
+    <button
+      type="button"
+      className={styles["ffscouter-info-line__freshness-trigger"]}
+      aria-expanded={explainerOpen}
+      onClick={onToggleExplainer}
+    >
+      {age}
+    </button>
+  ) : (
+    age
+  );
+  const glyph = showExplainer && (
+    <ExplainerGlyphButton open={explainerOpen} onToggle={onToggleExplainer} />
+  );
 
-  let extraDetailsLine: React.ReactNode = null;
-  if (data.distribution?.distribution_human) {
-    const ageStr = format_relative_time(data.distribution.last_updated);
-    extraDetailsLine = (
-      <span
-        style={{
-          display: "block",
-          marginTop: "2px",
-          fontSize: "12px",
-          fontStyle: "normal",
-        }}
-      >
-        <span className={styles["ffscouter-info-line__label"]}>Top Stats:</span>
-        <span style={{ fontWeight: "normal" }}>
-          {data.distribution.distribution_human} {ageStr}
-        </span>
-      </span>
-    );
-  } else if (premiumLoading) {
-    extraDetailsLine = null;
-  } else if (isPremium === false && data.premium_insights_available) {
-    extraDetailsLine = (
-      <span className={styles["ffscouter-info-line__premium-upgrade"]}>
-        <a
-          href={PREMIUM_UPGRADE_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{ fontWeight: "bold", textDecoration: "underline" }}
-        >
-          Premium Data Available - Upgrade To View
-        </a>
-      </span>
-    );
-  }
-
-  // With the explainer on, a non-empty freshness text becomes one of the two
-  // card triggers (the other is the glyph below) — the badge around it stays
-  // non-clickable. Under a day old the freshness text is empty, so the glyph
-  // is the sole trigger.
-  const freshNode =
-    showExplainer && fresh !== "" ? (
-      <button
-        type="button"
-        className={styles["ffscouter-info-line__freshness-trigger"]}
-        aria-expanded={explainerOpen}
-        onClick={toggleExplainer}
-      >
-        {fresh}
-      </button>
-    ) : (
-      fresh
-    );
-
+  // Each segment keeps its trailing dash, and the last one keeps the glyph, so
+  // a narrow screen wraps the line only between segments.
   return (
     <>
-      <span className={styles["ffscouter-info-line__label"]}>FairFight:</span>
-      <span
-        className={styles["ffscouter-info-line__badge"]}
-        style={{ background: backgroundColor, color: textColor }}
-      >
-        {ffString} ({difficulty}) {freshNode}
+      <span className={segment}>
+        <span className={styles["ffscouter-info-line__label"]}>FFS:</span>
+        <span
+          className={styles["ffscouter-info-line__badge"]}
+          style={{ background: backgroundColor, color: textColor }}
+          title={format_difficulty_text(data)}
+        >
+          {format_ff_score(data)}
+        </span>
+        {" -"}
+      </span>{" "}
+      <span className={segment}>
+        {extract_bs_estimate_human(data).toUpperCase()}
+        {sourceMarker && <SourceMarkerIcon marker={sourceMarker} />}
+        {!topStats && (age ? " -" : glyph)}
       </span>
-      {sourceMarker && <SourceMarkerIcon marker={sourceMarker} />}
-      {showExplainer && (
-        <ExplainerGlyphButton open={explainerOpen} onToggle={toggleExplainer} />
+      {topStats && (
+        <>
+          {" "}
+          <span className={segment}>
+            ({topStats}){age ? " -" : glyph}
+          </span>
+        </>
       )}
-      <span
-        style={{
-          fontSize: "11px",
-          fontWeight: "normal",
-          marginLeft: "6px",
-          verticalAlign: "middle",
-          fontStyle: "italic",
-        }}
-      >
-        Est. Stats: <span>{extract_bs_estimate_human(data)}</span>
-      </span>
-      {extraDetailsLine}
+      {age && (
+        <>
+          {" "}
+          <span className={segment}>
+            {ageNode}
+            {glyph}
+          </span>
+        </>
+      )}
+      {!topStats && showUpgrade && (
+        <span className={styles["ffscouter-info-line__premium-upgrade"]}>
+          <a
+            href={PREMIUM_UPGRADE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{ fontWeight: "bold", textDecoration: "underline" }}
+          >
+            Premium Data Available - Upgrade To View
+          </a>
+        </span>
+      )}
       {showExplainer && explainerOpen && (
-        <EstimateExplainerCard
-          data={data}
-          onClose={() => setExplainerOpen(false)}
-        />
+        <EstimateExplainerCard data={data} onClose={onCloseExplainer} />
       )}
     </>
   );
