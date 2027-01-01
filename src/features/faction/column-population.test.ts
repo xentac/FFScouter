@@ -209,7 +209,7 @@ test("apply_ff_columns injects Est column header and cells with distribution too
 
   const cell0 = cells[0] as HTMLElement;
   expect(cell0.textContent).toBe("2M");
-  expect(cell0.title).toContain("Top Stats: Strength: 50%, Speed: 20%");
+  expect(cell0.title).toEqual("Strength: 50%, Speed: 20%");
 });
 
 test("apply_ff_columns shows the distribution tooltip and stat badges in FAIR_FIGHT mode too, not just BATTLE_STATS", async () => {
@@ -268,7 +268,7 @@ test("apply_ff_columns shows the distribution tooltip and stat badges in FAIR_FI
   await apply_ff_columns(container);
 
   const cell = container.querySelector(".ffscouter-cell") as HTMLElement;
-  expect(cell.title).toContain("Top Stats: Strength: 80%, Speed: 75%");
+  expect(cell.title).toEqual("80% STR | 75% SPD");
 
   // strength (80) and speed (75) are within 10 points, so both show —
   // higher (strength) on the left, lower (speed) on the right.
@@ -311,7 +311,7 @@ test("apply_ff_columns hides stat badges (but keeps the tooltip) when stat_distr
     },
     spies: [],
     distribution: {
-      last_updated: Date.now() / 1000,
+      last_updated: Date.now() / 1000 - 24 * 24 * 60 * 60,
       distribution_human: "Strength: 80%",
       stats_percentage: { strength: 80 },
     },
@@ -336,7 +336,7 @@ test("apply_ff_columns hides stat badges (but keeps the tooltip) when stat_distr
   await apply_ff_columns(container);
 
   const cell = container.querySelector(".ffscouter-cell") as HTMLElement;
-  expect(cell.title).toContain("Top Stats: Strength: 80%");
+  expect(cell.title).toEqual("80% STR, 24d");
   expect(cell.querySelectorAll(".ffscouter-stat-badge").length).toBe(0);
 });
 

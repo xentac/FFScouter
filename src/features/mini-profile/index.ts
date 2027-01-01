@@ -10,8 +10,8 @@ import { ffscouter } from "@utils/ffscouter";
 import logger from "@utils/logger";
 import {
   format_bs_estimate,
+  format_compact_age,
   format_ff_score,
-  format_relative_time,
   get_source_marker,
 } from "@utils/strings";
 import type { FFData } from "@utils/types";
@@ -113,7 +113,7 @@ const setup_mini_observer = () => {
           ffconfig.mini_profile_display === MiniProfileDisplay.BATTLE_STATS
             ? `Est ${format_bs_estimate(d)}`
             : `FF ${format_ff_score(d)}`;
-        const fresh = format_relative_time(extract_last_updated(d));
+        const age = format_compact_age(extract_last_updated(d));
         const marker = get_source_marker(extract_source(d));
 
         const desc = document.createElement("span");
@@ -124,7 +124,9 @@ const setup_mini_observer = () => {
             make_source_marker_svg(marker, "ffscouter-inline-source-marker"),
           );
         }
-        desc.append(` ${fresh}`);
+        if (age) {
+          desc.append(` - ${age}`);
+        }
 
         const lastaction = miniroot.querySelector(".last-action");
         lastaction?.appendChild(document.createElement("br"));
