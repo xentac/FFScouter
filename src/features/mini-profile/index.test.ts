@@ -168,6 +168,12 @@ test("marks a stale BS estimate with ? when set to battle_stats", async () => {
   expect(desc?.textContent).toContain("Est 1.23b?");
 });
 
+test("shows no age for an estimate under a day old", async () => {
+  ffconfig.mini_profile_display = MiniProfileDisplay.BATTLE_STATS;
+  const desc = await render_mini_desc(bss_data(Date.now() / 1000 - 100));
+  expect(desc?.textContent).toEqual("Est 1.23b");
+});
+
 test("keeps the source marker and age text when set to battle_stats", async () => {
   ffconfig.mini_profile_display = MiniProfileDisplay.BATTLE_STATS;
   const last_updated = Date.now() / 1000 - 15 * 24 * 60 * 60;
@@ -187,7 +193,7 @@ test("keeps the source marker and age text when set to battle_stats", async () =
     },
   });
   expect(desc?.textContent).toContain("Est 1.23b?");
-  expect(desc?.textContent).toContain("(15 days old)");
+  expect(desc?.textContent).toMatch(/ - 15d$/);
   const badge = desc?.querySelector(".ffscouter-inline-source-marker");
   expect(badge?.getAttribute("aria-label")).toEqual("Faction spy data");
 });

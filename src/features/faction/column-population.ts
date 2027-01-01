@@ -15,7 +15,7 @@ import { ffscouter } from "@utils/ffscouter";
 import logger from "@utils/logger";
 import {
   format_ff_score,
-  format_relative_time,
+  format_top_stats,
   get_contrast_color,
   get_ff_colour,
   get_stat_distribution_badges,
@@ -281,13 +281,11 @@ export async function apply_ff_columns(membersList: HTMLElement) {
         // Shown regardless of Column Display Mode (FF/Est) — the tooltip used
         // to be gated to Est mode only, which was an inconsistency corrected
         // alongside the Stat Distribution Badge below (see CONTEXT.md).
-        if (data.distribution) {
-          const ageStr = format_relative_time(data.distribution.last_updated);
-          const agePart = ageStr ? ` ${ageStr}` : "";
-          cell.title = `Top Stats: ${data.distribution.distribution_human}${agePart}`;
-        } else {
-          cell.title = "";
-        }
+        // The cell shows no estimate age, so the top stats' own age always
+        // shows, unless it is under a day.
+        cell.title = data.distribution
+          ? format_top_stats(data.distribution, "")
+          : "";
 
         if (ffconfig.stat_distribution_badge_enabled && data.distribution) {
           for (const badge of get_stat_distribution_badges(data.distribution)) {

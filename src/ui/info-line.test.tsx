@@ -2,7 +2,11 @@
 import { fireEvent, render, waitFor } from "@testing-library/react";
 import { check_key_status } from "@utils/check_key";
 import { ffscouter } from "@utils/ffscouter";
-import type { EstimateSource, FFDataComplete } from "@utils/types";
+import type {
+  EstimateSource,
+  FFDataComplete,
+  FFDataDistribution,
+} from "@utils/types";
 import { beforeEach, expect, test, vi } from "vitest";
 import { FFHeaderLine } from "./info-line";
 
@@ -64,10 +68,11 @@ test("renders basic stats for non-premium user when premium is not available", a
 
   await waitFor(() => expect(container.textContent).toContain("2.50"));
 
-  expect(container.innerHTML).toContain("FairFight:");
-  expect(container.textContent).toContain("Moderately difficult");
-  expect(container.innerHTML).toContain("Est. Stats:");
-  expect(container.textContent).toContain("5k");
+  expect(container.innerHTML).toContain("FFS:");
+  expect(
+    container.querySelector('[title="Moderately difficult"]'),
+  ).not.toBeNull();
+  expect(container.textContent).toEqual("FFS:2.50 - 5K");
   expect(container.innerHTML).not.toContain("Premium Data Available");
   // "bss" is the ordinary source — no source-marker icon.
   expect(container.querySelector(".ffscouter-inline-source-marker")).toBeNull();
@@ -142,7 +147,7 @@ test("renders premium upgrade link for non-premium user when premium insights ar
   await waitFor(() =>
     expect(container.innerHTML).toContain("Premium Data Available"),
   );
-  expect(container.innerHTML).toContain("FairFight:");
+  expect(container.innerHTML).toContain("FFS:");
   expect(container.innerHTML).toContain(
     "Premium Data Available - Upgrade To View",
   );
@@ -190,7 +195,7 @@ function glyph_button(container: HTMLElement) {
 
 function freshness_button(container: HTMLElement) {
   const buttons = [...container.querySelectorAll("button")];
-  return buttons.find((b) => b.textContent?.includes("days old")) ?? null;
+  return buttons.find((b) => /^\d+(d|mo|y)$/.test(b.textContent ?? "")) ?? null;
 }
 
 test("no explainer trigger renders when showExplainer is not set", async () => {
@@ -362,8 +367,95 @@ test("renders top stats and distribution for premium user", async () => {
 
   const { container } = render(<FFHeaderLine playerId={123} />);
 
-  await waitFor(() => expect(container.innerHTML).toContain("Top Stats:"));
-  expect(container.innerHTML).toContain("FairFight:");
-  expect(container.innerHTML).toContain("STR: 40%, SPD: 30%");
+  await waitFor(() =>
+    expect(container.textContent).toEqual("FFS:4.50 - 25K (40% STR | 30% SPD)"),
+  );
+  expect(container.innerHTML).toContain("FFS:");
   expect(container.innerHTML).not.toContain("Premium Data Available");
+});
+
+// The text of the line for an estimate `ageDays` old, with top stats
+// `statsAgeDays` old.
+async function line_text(
+  source: EstimateSource,
+  ageDays: number,
+  distribution?: Partial<FFDataDistribution> & { statsAgeDays?: number },
+  showExplainer = false,
+) {
+  const data = estimate_data(source, ageDays);
+  if (distribution) {
+    const { statsAgeDays = ageDays, ...overrides } = distribution;
+    data.distribution = {
+      last_updated: nowSec() - statsAgeDays * DAY,
+      distribution_human: "DEF (57%) STR (25%)",
+      stats_percentage: { strength: 25, defense: 57 },
+      ...overrides,
+    };
+  }
+  vi.mocked(ffscouter.get).mockResolvedValue(data);
+  const { container } = render(
+    <FFHeaderLine playerId={123} showExplainer={showExplainer} />,
+  );
+  await waitFor(() => expect(container.textContent).toContain("2.50"));
+  return container.textContent;
+}
+
+test.each<[string, Parameters<typeof line_text>, string]>([
+  ["same age", ["premium", 24, {}], "2.50? - 5K (57% DEF | 25% STR) - 24d"],
+  ["no top stats", ["bss", 12], "2.50 - 5K - 12d"],
+  ["under a day old", ["bss", 0.2], "2.50 - 5K"],
+  [
+    "older stats",
+    ["premium", 24, { statsAgeDays: 90 }],
+    "2.50? - 5K (57% DEF | 25% STR, 3mo) - 24d",
+  ],
+  [
+    "fresh stats, old estimate",
+    ["premium", 24, { statsAgeDays: 0.2 }],
+    "2.50? - 5K (57% DEF | 25% STR, <1d) - 24d",
+  ],
+  [
+    "old stats, fresh estimate",
+    ["premium", 0.2, { statsAgeDays: 24 }],
+    "2.50 - 5K (57% DEF | 25% STR, 24d)",
+  ],
+  [
+    "over a year old",
+    ["premium", 800, {}],
+    "2.50? - 5K (57% DEF | 25% STR) - 2y",
+  ],
+  [
+    "one known stat",
+    ["premium", 24, { stats_percentage: { defense: 57 } }],
+    "2.50? - 5K (57% DEF) - 24d",
+  ],
+  [
+    "server text without percentages",
+    ["premium", 24, { distribution_human: "Balanced" }],
+    "2.50? - 5K (Balanced) - 24d",
+  ],
+  [
+    "missing stats timestamp",
+    ["premium", 24, { last_updated: undefined }],
+    "2.50? - 5K (57% DEF | 25% STR) - 24d",
+  ],
+])("the line with %s", async (_name, args, expected) => {
+  const text = await line_text(...args);
+  // The source marker's <title> is part of textContent.
+  expect(text?.replace("Premium data", "")).toEqual(`FFS:${expected}`);
+});
+
+test("one glyph renders, whichever part of the line comes last", async () => {
+  for (const args of [
+    ["premium", 24, {}],
+    ["bss", 12],
+    ["bss", 0.2],
+    ["premium", 0.2, { statsAgeDays: 24 }],
+  ] as Parameters<typeof line_text>[]) {
+    document.body.innerHTML = "";
+    await line_text(args[0], args[1], args[2], true);
+    expect(
+      document.querySelectorAll('button[aria-label="Explain this estimate"]'),
+    ).toHaveLength(1);
+  }
 });

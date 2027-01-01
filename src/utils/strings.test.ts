@@ -5,6 +5,7 @@ import {
   ff_to_percent,
   format_age_phrase,
   format_bs_estimate,
+  format_compact_age,
   format_difficulty_text,
   format_duration_human,
   format_ff_score,
@@ -12,6 +13,7 @@ import {
   format_short_age,
   format_suffix_number,
   format_timestamp,
+  format_top_stats,
   get_contrast_color,
   get_ff_arrow_colour,
   get_ff_colour,
@@ -211,6 +213,23 @@ test("format_age_phrase strips format_relative_time down to the bare age", () =>
   expect(format_age_phrase(nowSec - 90 * DAY)).toEqual("3 months");
   expect(format_age_phrase(nowSec - 365 * DAY)).toEqual("1 year");
   expect(format_age_phrase(nowSec - 800 * DAY)).toEqual("2 years");
+});
+
+test("format_compact_age shortens the units", () => {
+  const nowSec = Date.now() / 1000;
+
+  expect(format_compact_age(nowSec - 0.5 * DAY)).toEqual("");
+  expect(format_compact_age(nowSec - 1.2 * DAY)).toEqual("1d");
+  expect(format_compact_age(nowSec - 24 * DAY)).toEqual("24d");
+  expect(format_compact_age(nowSec - 90 * DAY)).toEqual("3mo");
+  expect(format_compact_age(nowSec - 800 * DAY)).toEqual("2y");
+});
+
+test("a timestamp that isn't a real time has no age", () => {
+  for (const bad of [undefined, null, Number.NaN, 0, -5]) {
+    expect(format_relative_time(bad as number)).toEqual("");
+    expect(format_compact_age(bad as number)).toEqual("");
+  }
 });
 
 test("get_ff_arrow_colour returns correct hex colors with clamping", () => {
@@ -502,6 +521,26 @@ test("get_stat_distribution_badges ignores undefined stats when ranking", () => 
       dist({ strength: undefined, speed: 60, defense: undefined }),
     ),
   ).toEqual([{ stat: "speed", percent: 60, position: "right" }]);
+});
+
+test("format_top_stats shows the top 2 stats, highest first, rounded", () => {
+  expect(
+    format_top_stats(
+      dist({ strength: 25.4, speed: 10, defense: 56.6, dexterity: 8 }),
+      "",
+    ),
+  ).toEqual("57% DEF | 25% STR");
+});
+
+test("format_top_stats falls back to the server's text", () => {
+  const human = { ...dist({}), distribution_human: "DEF (57%)" };
+  expect(format_top_stats(human, "")).toEqual("DEF (57%)");
+  // Percentages of the wrong type count as missing.
+  const bad = { strength: null, speed: "40" } as unknown as { speed: number };
+  expect(format_top_stats({ ...human, stats_percentage: bad }, "")).toEqual(
+    "DEF (57%)",
+  );
+  expect(format_top_stats(dist({}), "")).toEqual("");
 });
 
 test("parse_duration_to_seconds parses compound and word-form durations", () => {

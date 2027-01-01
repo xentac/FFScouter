@@ -131,6 +131,13 @@ export const STAT_ICON_LABELS: Record<StatKey, string> = {
   dexterity: "Dexterity",
 };
 
+const STAT_SHORT: Record<StatKey, string> = {
+  strength: "STR",
+  speed: "SPD",
+  defense: "DEF",
+  dexterity: "DEX",
+};
+
 // A Stat Distribution Badge is never more than 2 icons, tagged with the cell
 // corner they render in — see get_stat_distribution_badges below.
 export type StatDistributionBadge = {
@@ -148,16 +155,22 @@ export type StatDistributionBadge = {
 // if a 3rd stat is also within 10 points of the 2nd.
 const CLOSE_SECOND_THRESHOLD = 10;
 
-export function get_stat_distribution_badges(
-  dist: FFDataDistribution,
-): StatDistributionBadge[] {
+// The known stats, highest percentage first. Checks for a number, not just
+// undefined: the API passes each percentage through unchecked.
+function rank_stats(dist: FFDataDistribution): [StatKey, number][] {
   const entries = Object.entries(dist.stats_percentage) as [
     StatKey,
     number | undefined,
   ][];
-  const ranked = entries
-    .filter((entry): entry is [StatKey, number] => entry[1] !== undefined)
+  return entries
+    .filter((entry): entry is [StatKey, number] => Number.isFinite(entry[1]))
     .sort((a, b) => b[1] - a[1]);
+}
+
+export function get_stat_distribution_badges(
+  dist: FFDataDistribution,
+): StatDistributionBadge[] {
+  const ranked = rank_stats(dist);
 
   const top = ranked[0];
   if (!top) {
@@ -212,32 +225,69 @@ export function format_difficulty_text(d: FFDataComplete) {
   }
 }
 
-export function format_relative_time(timestamp_sec: TimestampSec) {
+type AgeUnit = "day" | "month" | "year";
+
+const COMPACT_AGE_UNIT: Record<AgeUnit, string> = {
+  day: "d",
+  month: "mo",
+  year: "y",
+};
+
+// The one place an age is put into a unit, so the long and compact wordings
+// can't disagree. Null under a day, and for a timestamp that isn't a real time:
+// the API passes the distribution's last_updated through unchecked.
+function age_bucket(
+  timestamp_sec: TimestampSec,
+): { count: number; unit: AgeUnit } | null {
+  if (!is_real_timestamp(timestamp_sec)) return null;
   const age = Date.now() / 1000 - timestamp_sec;
   if (age < DAY) {
-    return "";
+    return null;
   } else if (age < 31 * DAY) {
-    const days = Math.round(age / DAY);
-    if (days === 1) {
-      return "(1 day old)";
-    } else {
-      return `(${days} days old)`;
-    }
+    return { count: Math.round(age / DAY), unit: "day" };
   } else if (age < 365 * DAY) {
-    const months = Math.round(age / (31 * DAY));
-    if (months === 1) {
-      return "(1 month old)";
-    } else {
-      return `(${months} months old)`;
-    }
-  } else {
-    const years = Math.round(age / (365 * DAY));
-    if (years === 1) {
-      return "(1 year old)";
-    } else {
-      return `(${years} years old)`;
-    }
+    return { count: Math.round(age / (31 * DAY)), unit: "month" };
   }
+  return { count: Math.round(age / (365 * DAY)), unit: "year" };
+}
+
+function is_real_timestamp(timestamp_sec: TimestampSec): boolean {
+  return Number.isFinite(timestamp_sec) && timestamp_sec > 0;
+}
+
+export function format_relative_time(timestamp_sec: TimestampSec) {
+  const bucket = age_bucket(timestamp_sec);
+  if (!bucket) return "";
+  const { count, unit } = bucket;
+  return `(${count} ${unit}${count === 1 ? "" : "s"} old)`;
+}
+
+// "24d", "3mo", "2y" for the one-line Info Line. "" under a day, like
+// format_relative_time.
+export function format_compact_age(timestamp_sec: TimestampSec): string {
+  const bucket = age_bucket(timestamp_sec);
+  return bucket ? `${bucket.count}${COMPACT_AGE_UNIT[bucket.unit]}` : "";
+}
+
+// The Top Stats part of the Info Line: "57% DEF | 25% STR". The top stats have
+// their own age, added ("…, 3mo") only when it reads differently from the
+// estimate's age that the line already shows. "" when there is nothing to show.
+export function format_top_stats(
+  dist: FFDataDistribution,
+  estimate_age: string,
+): string {
+  const human = dist.distribution_human || "";
+  const top = rank_stats(dist)
+    .slice(0, 2)
+    .map(([stat, percent]) => `${Math.round(percent)}% ${STAT_SHORT[stat]}`)
+    .join(" | ");
+  // Server text without percentages is a description of its own, which two bare
+  // percentages would misstate.
+  const stats = human && !human.includes("%") ? human : top || human;
+  if (!stats || !is_real_timestamp(dist.last_updated)) return stats;
+
+  const age = format_compact_age(dist.last_updated);
+  return age === estimate_age ? stats : `${stats}, ${age || "<1d"}`;
 }
 
 // The bare age for prose that supplies its own framing ("…and is 12 days
